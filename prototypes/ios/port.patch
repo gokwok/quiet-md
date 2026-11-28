@@ -6545,8 +6545,8 @@
 +            let header = div().absolute().top(crate::ios::insets().top).left_0().right_0().h(px(crate::app::HEADER_H)).px(px(16.)).flex().items_center()
 +                .child(crate::ios::glass_button("settings-back", "editor-icons/chevron-left", 22.).on_click(cx.listener(|w, _, _, cx| {
 +                    if w.settings_page == Page::Licences { w.open_settings(Page::About, cx); } else { crate::ios::settings_back(w, cx); } })))
-+                // 页名在返回钮同一行的正中，右边留出和返回钮一样宽的空，才居得了中。
-+                .child(div().flex_1().min_w_0().text_center().text_size(px(17.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(page.title())).child(div().w(px(44.)).flex_none());
++                // 页名在返回钮同一行的正中，右边留出和返回钮一样宽的一格（有的页在这里放「⋯」），才居得了中。
++                .child(div().flex_1().min_w_0().text_center().text_size(px(17.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(page.title())).child(div().relative().size(px(44.)).flex_none().children(crate::ios::settings_trailing(page)));
 +            return div().relative().flex_1().min_w_0().h_full().bg(crate::ios::home_bg()).text_color(Theme::text()).font_family(theme::UI_FONT)
 +                .child(div().id("settings-content").size_full().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&self.settings_scroll)
 +                    .child(div().h(px(crate::ios::chrome_top())).flex_none())
@@ -6563,7 +6563,7 @@
 -                .child(div().w_full().flex().flex_col().items_center().px(px(32.)).pb(px(64.))
 +                .when(phone, |d| d.px(px(16.)).child(crate::ios::glass_button("settings-back", "editor-icons/chevron-left", 22.).on_click(cx.listener(|w, _, _, cx| { if w.settings_page == Page::Licences { w.open_settings(Page::About, cx); } else { crate::ios::settings_back(w, cx); } })))
 +                    // 第二级的页名在返回钮同一行的正中，右边留出和返回钮一样宽的空，才居得了中。
-+                    .child(div().flex_1().min_w_0().text_center().text_size(px(17.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(page.title())).child(div().w(px(44.)).flex_none()))
++                    .child(div().flex_1().min_w_0().text_center().text_size(px(17.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(page.title())).child(div().relative().size(px(44.)).flex_none().children(crate::ios::settings_trailing(page))))
 +                .when(!self.sidebar_open && !phone, |d| d.pl(px(theme::TRAFFIC_LIGHTS_W)).child(self.header_navigation(cx))))
 +            .child(div().id("settings-content").flex_1().min_h_0().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&self.settings_scroll)
 +                .child(div().w_full().flex().flex_col().items_center().px(px(if phone { 8. } else { 32. })).pb(px(64.))
@@ -6681,7 +6681,7 @@
          .when(busy, |d| d.bg(Theme::sidebar_hover()).text_color(Theme::text_caption()))
 --- a/src/shared_store.rs
 +++ b/src/shared_store.rs
-@@ -24,10 +24,15 @@
+@@ -30,10 +30,15 @@
      pub fn size_of(&self, id: &str, doc: &Document) -> u64 { self.0.borrow_mut().size_of(id, doc) }
      pub fn delete(&mut self, id: &str, root: Option<&str>) -> Result<()> { self.0.borrow_mut().delete(id, root) }
      pub fn list_trash(&mut self) -> Vec<TrashEntry> { self.0.borrow_mut().list_trash() }
@@ -6697,7 +6697,7 @@
      pub fn update_meta(&mut self, id: &str, f: impl FnOnce(&mut Meta)) -> Result<()> { self.0.borrow_mut().update_meta(id, f) }
      pub fn set_catalogue(&mut self, id: &str, pinned: bool) -> Result<()> { self.0.borrow_mut().set_catalogue(id, pinned) }
      pub fn settings(&self) -> Settings { self.0.borrow_mut().settings() }
-@@ -41,6 +46,8 @@
+@@ -47,6 +52,8 @@
      pub fn tree_writer(&self) -> Store { self.0.borrow().tree_writer() }
      pub fn set_parent(&mut self, id: &str, parent: Option<&str>) -> Result<Meta> { self.0.borrow_mut().set_parent(id, parent) }
      pub fn set_starred(&mut self, id: &str, on: bool) -> Result<u64> { self.0.borrow_mut().set_starred(id, on) }

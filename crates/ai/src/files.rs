@@ -6,6 +6,8 @@
 //! - `MEMORY.md`：这个助手记下的长期记忆。
 //!
 //! 后三份每个助手一份，放在 `assistants/<标识>/`。空间的 `SPACE.md` 不在这里（`space_md`），但对助手来说是同一类文件。
+//! 谁最后改的（用户在设置里，还是助手用 `edit_file`）记在旁边的小账里（`write_by`、`edited`），设置页的卡片上看。
+//! 新助手的 `SOUL.md`、`MEMORY.md` 有只放小标题的初稿（`template`），只剩小标题的算没写（`blank`）。
 //! 迁移（`migrate`）：旧的助手「设定」搬进它的 `SOUL.md`（已经有内容的不盖），字段从 `assistants.json` 里去掉；
 //! 还没有 `USER.md` 时拿写作设置里选中的人设当初稿。
 use std::io;
@@ -48,6 +50,61 @@ pub fn write(dir: &Path, assistant: &str, file: &str, text: &str) -> io::Result<
     library::write(&p, text.as_bytes())
 }
 
+/// 谁最后改的一份：用户在设置里改的，还是助手自己用 `edit_file` 改的。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By { User, Assistant }
+
+/// 记谁改的那份小账（文件名 → `{by, at}`）：助手的几份记在它文件夹的 `edits.json`，`USER.md` 记在全局库根目录的 `USER.edits.json`。
+fn edits_path(dir: &Path, assistant: &str, file: &str) -> Option<PathBuf> {
+    if name(file)? == USER { Some(dir.join("USER.edits.json")) } else { Some(own_dir(dir, assistant)?.join("edits.json")) }
+}
+fn edits(p: &Path) -> serde_json::Map<String, serde_json::Value> {
+    file_io::read(p).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+
+/// 同 `write`，顺带记下是谁改的、什么时候（小账写不成不算失败）。
+pub fn write_by(dir: &Path, assistant: &str, file: &str, text: &str, by: By) -> io::Result<()> {
+    write(dir, assistant, file, text)?;
+    let (Some(p), Some(file)) = (edits_path(dir, assistant, file), name(file)) else { return Ok(()) };
+    let mut all = edits(&p);
+    all.insert(file.to_owned(), serde_json::json!({ "by": if by == By::User { "user" } else { "assistant" }, "at": now() }));
+    if let Ok(bytes) = serde_json::to_vec_pretty(&all) { let _ = library::write(&p, &bytes); }
+    Ok(())
+}
+
+/// 最后一次改：什么时候（Unix 秒）、谁改的。小账里没有（迁移、复制来的，旧版本写的）就按文件的修改时间、不知道是谁；文件不在是 `None`。
+pub fn edited(dir: &Path, assistant: &str, file: &str) -> Option<(u64, Option<By>)> {
+    let modified = path(dir, assistant, file).and_then(|p| file_io::metadata(p).ok()).and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+    let noted = edits_path(dir, assistant, file).map(|p| edits(&p)).and_then(|all| all.get(name(file)?).cloned());
+    // 小账比文件旧（别的版本、别的设备改过，没记账）：不认。
+    let noted = noted.and_then(|v| Some((v.get("at")?.as_u64()?, match v.get("by")?.as_str()? { "user" => By::User, _ => By::Assistant })))
+        .filter(|(at, _)| modified.is_none_or(|m| m <= at + 5));
+    match (noted, modified) {
+        (Some((at, by)), _) => Some((at, Some(by))),
+        (None, Some(m)) => Some((m, None)),
+        (None, None) => None,
+    }
+}
+
+/// 新助手的几份初稿（只有小标题）：`SOUL.md` 最后一句叫助手改了它就告诉用户。别的没有初稿。
+pub fn template(file: &str, english: bool) -> &'static str {
+    match (name(file), english) {
+        (Some(SOUL), false) => "# 性格\n\n# 说话的方式\n\n# 不做的事\n\n如果你改了这份文件，告诉用户。\n",
+        (Some(SOUL), true) => "# Personality\n\n# How You Talk\n\n# What You Won't Do\n\nIf you change this file, tell the user.\n",
+        (Some(MEMORY), false) => "# 关于用户\n\n# 约定和偏好\n\n# 进行中的事\n",
+        (Some(MEMORY), true) => "# About the User\n\n# Agreements and Preferences\n\n# Ongoing\n",
+        _ => "",
+    }
+}
+
+/// 有没有写东西：只剩小标题、初稿那句话的算没写。
+pub fn blank(text: &str) -> bool {
+    let fixed = [template(SOUL, false), template(SOUL, true)].map(|t| t.lines().last().unwrap_or_default());
+    text.lines().map(str::trim).all(|l| l.is_empty() || l.starts_with('#') || fixed.contains(&l))
+}
+
 /// 复制一个助手的几份给另一个（复制助手时）：那边已有的不盖。
 pub fn copy(dir: &Path, from: &str, to: &str) -> io::Result<()> {
     for f in OWN {
@@ -60,7 +117,7 @@ pub fn copy(dir: &Path, from: &str, to: &str) -> io::Result<()> {
 /// 删掉一个助手的几份和它的文件夹（删助手时）；文件夹里还有别的就留着。
 pub fn remove(dir: &Path, assistant: &str) -> io::Result<()> {
     let Some(d) = own_dir(dir, assistant) else { return Ok(()) };
-    for f in OWN {
+    for f in OWN.into_iter().chain(["edits.json"]) {
         match file_io::remove_file(d.join(f)) { Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e), _ => {} }
     }
     let _ = std::fs::remove_dir(&d);
@@ -131,9 +188,21 @@ mod tests {
         copy(&dir, "a1", "a2").unwrap();
         assert_eq!(read(&dir, "a2", SOUL), "温和");
         assert!(path(&dir, "../x", SOUL).is_none() && path(&dir, "a1", "notes.md").is_none());
+        write_by(&dir, "a2", MEMORY, "喜欢短句", By::Assistant).unwrap();
+        assert!(edited(&dir, "a2", MEMORY).is_some_and(|(at, by)| at > 0 && by == Some(By::Assistant)));
+        // 复制来的没记账：只有时间。
+        assert!(edited(&dir, "a2", SOUL).is_some_and(|(_, by)| by.is_none()) && edited(&dir, "a2", IDENTITY).is_none());
         remove(&dir, "a2").unwrap();
         assert!(!dir.join("assistants/a2").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn templates_count_as_blank() {
+        for english in [false, true] {
+            assert!(blank(template(SOUL, english)) && blank(template(MEMORY, english)) && template(SOUL, english).trim_end().ends_with(['。', '.']));
+        }
+        assert!(blank("") && !blank("# 性格\n\n温和，话少。"));
     }
 
     #[test]

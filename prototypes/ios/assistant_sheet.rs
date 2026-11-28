@@ -1,6 +1,9 @@
 //! 改一段长文字（提示词的内容、正则、助手和人设的描述）：系统的页面卡片，顶上导航栏左边取消、右边完成，下面整页是 `UITextView`。
 //! 预设里的字要原样留着：弯引号、破折号、自动更正、首字母大写、拼写检查都关掉。
+//! 助手的运行时文件先在 `file` 里看（排好版的 Markdown），右上角「编辑」再进 `edit`。
+use std::cell::RefCell;
 use std::ffi::CStr;
+use std::rc::Rc;
 
 use objc2::{class, msg_send, runtime::AnyObject, Encode, Encoding};
 
@@ -11,8 +14,11 @@ unsafe impl Encode for Insets { const ENCODING: Encoding = Encoding::Struct("UIE
 
 /// 弹出来改 `value`；点完成时把改后的字交给 `done`（没改也交）。`mono` 用等宽字（正则）。返回假是没弹出来（上面正弹着别的）。
 pub fn edit(title: &str, value: &str, mono: bool, done: impl Fn(String) + 'static) -> bool {
+    edit_from(unsafe { super::super::files::root_controller() }, title, value, mono, done)
+}
+/// 同上，从 `host` 弹出（已经弹着的卡片上再叠一张）。
+fn edit_from(host: *mut AnyObject, title: &str, value: &str, mono: bool, done: impl Fn(String) + 'static) -> bool {
     unsafe {
-        let host = super::super::files::root_controller();
         if host.is_null() { return false; }
         let presented: *mut AnyObject = msg_send![host, presentedViewController];
         if !presented.is_null() { return false; }
@@ -158,5 +164,202 @@ pub fn show(title: &str, sections: &[(String, String)], copy: &str) -> bool {
         let _: () = msg_send![page, release];
         let _: () = msg_send![nav, release];
         true
+    }
+}
+
+/// 一份运行时文件的整页卡片：顶上一段斜体的「关于这个文件」，下面是排好版的正文（空的写 `empty`）。
+/// 右上角「编辑」叠一张 `edit` 改，改完交给 `save` 并就地换上；「⋯」里搜索、拷贝全文、分享，给了 `clear` 的还有清空（先确认）。
+pub struct File { pub title: String, pub about: String, pub text: String, pub empty: String, pub save: Rc<dyn Fn(String)>, pub clear: Option<(String, Rc<dyn Fn() -> String>)> }
+
+pub fn file(f: File) -> bool {
+    unsafe {
+        let host = super::super::files::root_controller();
+        if host.is_null() { return false; }
+        let presented: *mut AnyObject = msg_send![host, presentedViewController];
+        if !presented.is_null() { return false; }
+        let tr = crate::settings::tr;
+        let current = Rc::new(RefCell::new(f.text.clone()));
+        let (about, empty) = (Rc::new(f.about), Rc::new(f.empty));
+
+        let text: *mut AnyObject = msg_send![class!(UITextView), new];
+        let _: () = msg_send![text, setEditable: false];
+        let _: () = msg_send![text, setTextContainerInset: Insets { top: 18., left: 16., bottom: 40., right: 16. }];
+        let _: () = msg_send![text, setAlwaysBounceVertical: true];
+        let background: *mut AnyObject = msg_send![class!(UIColor), systemBackgroundColor];
+        let _: () = msg_send![text, setBackgroundColor: background];
+        let find: bool = msg_send![text, respondsToSelector: objc2::sel!(setFindInteractionEnabled:)];
+        if find { let _: () = msg_send![text, setFindInteractionEnabled: true]; }
+        let fill = { let (about, empty) = (about.clone(), empty.clone()); move |body: &str| render(text, &about, body, &empty) };
+        fill(&f.text);
+
+        let page: *mut AnyObject = msg_send![class!(UIViewController), new];
+        let _: () = msg_send![page, setView: text];
+        let _: () = msg_send![page, setTitle: ns_string(&f.title)];
+        let nav: *mut AnyObject = msg_send![class!(UINavigationController), alloc];
+        let nav: *mut AnyObject = msg_send![nav, initWithRootViewController: page];
+        let _: () = msg_send![nav, setOverrideUserInterfaceStyle: if crate::theme::dark() { 2isize } else { 1isize }];
+
+        let none = std::ptr::null_mut::<AnyObject>();
+        let action = |title: &str, symbol: &str, attributes: usize, run: Box<dyn Fn()>| -> *mut AnyObject {
+            let handler = block2::RcBlock::new(move |_: *mut AnyObject| run());
+            let image: *mut AnyObject = if symbol.is_empty() { none } else { msg_send![class!(UIImage), systemImageNamed: ns_string(symbol)] };
+            let a: *mut AnyObject = msg_send![class!(UIAction), actionWithTitle: ns_string(title), image: image, identifier: none, handler: &*handler];
+            if attributes != 0 { let _: () = msg_send![a, setAttributes: attributes]; }
+            a
+        };
+        let item: *mut AnyObject = msg_send![page, navigationItem];
+        let close = action("", "", 0, Box::new(move || { let n: Option<&block2::Block<dyn Fn()>> = None; let _: () = msg_send![nav, dismissViewControllerAnimated: true, completion: n]; }));
+        let left: *mut AnyObject = msg_send![class!(UIBarButtonItem), alloc];
+        // UIBarButtonSystemItemClose = 24。
+        let left: *mut AnyObject = msg_send![left, initWithBarButtonSystemItem: 24isize, primaryAction: close];
+        let _: () = msg_send![item, setLeftBarButtonItem: left];
+        let _: () = msg_send![left, release];
+
+        let title = f.title.clone();
+        let edit = { let (current, save, fill) = (current.clone(), f.save.clone(), fill.clone()); action(tr("编辑", "Edit"), "", 0, Box::new(move || {
+            let (current2, save, fill) = (current.clone(), save.clone(), fill.clone());
+            let value = current.borrow().clone();
+            edit_from(nav, &title, &value, false, move |t| { fill(&t); *current2.borrow_mut() = t.clone(); save(t); });
+        })) };
+        let mut entries = vec![];
+        if find { entries.push(action(tr("搜索", "Find"), "magnifyingglass", 0, Box::new(move || {
+            let finder: *mut AnyObject = msg_send![text, findInteraction];
+            if !finder.is_null() { let _: () = msg_send![finder, presentFindNavigatorShowingReplace: false]; }
+        }))); }
+        { let current = current.clone(); entries.push(action(tr("拷贝全文", "Copy All"), "doc.on.doc", 0, Box::new(move || {
+            let board: *mut AnyObject = msg_send![class!(UIPasteboard), generalPasteboard];
+            let _: () = msg_send![board, setString: ns_string(&current.borrow())];
+            super::super::glass::selection_haptic();
+        }))); }
+        { let current = current.clone(); entries.push(action(tr("分享", "Share"), "square.and.arrow.up", 0, Box::new(move || {
+            let items: *mut AnyObject = msg_send![class!(NSMutableArray), array];
+            let _: () = msg_send![items, addObject: ns_string(&current.borrow())];
+            let share: *mut AnyObject = msg_send![class!(UIActivityViewController), alloc];
+            let share: *mut AnyObject = msg_send![share, initWithActivityItems: items, applicationActivities: none];
+            let pop: *mut AnyObject = msg_send![share, popoverPresentationController];
+            if !pop.is_null() { let _: () = msg_send![pop, setSourceView: text]; }
+            let n: Option<&block2::Block<dyn Fn()>> = None;
+            let _: () = msg_send![nav, presentViewController: share, animated: true, completion: n];
+            let _: () = msg_send![share, release];
+        }))); }
+        let mut groups = vec![entries];
+        if let Some((label, clear)) = f.clear {
+            let (current, fill) = (current.clone(), fill.clone());
+            let ask = label.clone();
+            // 2 = UIMenuElementAttributesDestructive
+            groups.push(vec![action(&label, "trash", 2, Box::new(move || {
+                let (current, fill, clear) = (current.clone(), fill.clone(), clear.clone());
+                confirm_from(nav, &ask, "", &ask, move || { let t = clear(); fill(&t); *current.borrow_mut() = t; });
+            }))]);
+        }
+        let menus: *mut AnyObject = msg_send![class!(NSMutableArray), array];
+        for g in groups {
+            let kids: *mut AnyObject = msg_send![class!(NSMutableArray), array];
+            for a in g { let _: () = msg_send![kids, addObject: a]; }
+            // 1 = UIMenuOptionsDisplayInline
+            let m: *mut AnyObject = msg_send![class!(UIMenu), menuWithTitle: ns_string(""), image: none, identifier: none, options: 1usize, children: kids];
+            let _: () = msg_send![menus, addObject: m];
+        }
+        let menu: *mut AnyObject = msg_send![class!(UIMenu), menuWithTitle: ns_string(""), children: menus];
+        let dots: *mut AnyObject = msg_send![class!(UIImage), systemImageNamed: ns_string("ellipsis")];
+        let more: *mut AnyObject = msg_send![class!(UIBarButtonItem), alloc];
+        let more: *mut AnyObject = msg_send![more, initWithImage: dots, menu: menu];
+        let edit_item: *mut AnyObject = msg_send![class!(UIBarButtonItem), alloc];
+        let edit_item: *mut AnyObject = msg_send![edit_item, initWithPrimaryAction: edit];
+        let rights: *mut AnyObject = msg_send![class!(NSMutableArray), array];
+        // 从右往左：⋯、编辑。
+        let _: () = msg_send![rights, addObject: more];
+        let _: () = msg_send![rights, addObject: edit_item];
+        let _: () = msg_send![item, setRightBarButtonItems: rights];
+        let _: () = msg_send![more, release];
+        let _: () = msg_send![edit_item, release];
+
+        let n: Option<&block2::Block<dyn Fn()>> = None;
+        let _: () = msg_send![host, presentViewController: nav, animated: true, completion: n];
+        let _: () = msg_send![text, release];
+        let _: () = msg_send![page, release];
+        let _: () = msg_send![nav, release];
+        true
+    }
+}
+
+/// 系统的确认框（红色的确定），点了确定才 `ok`。从最上面那张弹出。
+pub fn confirm(title: &str, body: &str, action: &str, ok: impl Fn() + 'static) -> bool {
+    unsafe {
+        let mut host = super::super::files::root_controller();
+        if host.is_null() { return false; }
+        loop { let p: *mut AnyObject = msg_send![host, presentedViewController]; if p.is_null() { break; } host = p; }
+        confirm_from(host, title, body, action, ok)
+    }
+}
+fn confirm_from(host: *mut AnyObject, title: &str, body: &str, action: &str, ok: impl Fn() + 'static) -> bool {
+    unsafe {
+        let message = if body.is_empty() { std::ptr::null_mut() } else { ns_string(body) };
+        // 1 = UIAlertControllerStyleAlert
+        let alert: *mut AnyObject = msg_send![class!(UIAlertController), alertControllerWithTitle: ns_string(title), message: message, preferredStyle: 1isize];
+        let yes = block2::RcBlock::new(move |_: *mut AnyObject| ok());
+        let no = block2::RcBlock::new(|_: *mut AnyObject| {});
+        // 1 = UIAlertActionStyleCancel，2 = Destructive
+        let cancel: *mut AnyObject = msg_send![class!(UIAlertAction), actionWithTitle: ns_string(crate::settings::tr("取消", "Cancel")), style: 1isize, handler: &*no];
+        let go: *mut AnyObject = msg_send![class!(UIAlertAction), actionWithTitle: ns_string(action), style: 2isize, handler: &*yes];
+        let _: () = msg_send![alert, addAction: cancel];
+        let _: () = msg_send![alert, addAction: go];
+        let n: Option<&block2::Block<dyn Fn()>> = None;
+        let _: () = msg_send![host, presentViewController: alert, animated: true, completion: n];
+        true
+    }
+}
+
+/// 简单的 Markdown 排版：`#` 标题、`-` / `*` 列表、`>` 引用、代码块，`**` 去掉；`about` 斜体灰字在最前。
+unsafe fn render(text: *mut AnyObject, about: &str, body: &str, empty: &str) {
+    unsafe {
+        let font = |size: f64, weight: f64| -> *mut AnyObject { msg_send![class!(UIFont), systemFontOfSize: size, weight: weight] };
+        let italic: *mut AnyObject = msg_send![class!(UIFont), italicSystemFontOfSize: 15f64];
+        let mono: *mut AnyObject = msg_send![class!(UIFont), monospacedSystemFontOfSize: 15f64, weight: 0f64];
+        let ink: *mut AnyObject = msg_send![class!(UIColor), labelColor];
+        let grey: *mut AnyObject = msg_send![class!(UIColor), secondaryLabelColor];
+        let faint: *mut AnyObject = msg_send![class!(UIColor), tertiaryLabelColor];
+        let all: *mut AnyObject = msg_send![class!(NSMutableAttributedString), new];
+        let append = |s: &str, font: *mut AnyObject, color: *mut AnyObject, before: f64, slant: bool| {
+            let style: *mut AnyObject = msg_send![class!(NSMutableParagraphStyle), new];
+            let _: () = msg_send![style, setLineSpacing: 4f64];
+            let _: () = msg_send![style, setParagraphSpacingBefore: before];
+            let attrs: *mut AnyObject = msg_send![class!(NSMutableDictionary), dictionary];
+            let _: () = msg_send![attrs, setObject: font, forKey: ns_string("NSFont")];
+            let _: () = msg_send![attrs, setObject: color, forKey: ns_string("NSColor")];
+            let _: () = msg_send![attrs, setObject: style, forKey: ns_string("NSParagraphStyle")];
+            // 中文字体没有斜体：说明那段再压一点倾斜（NSObliquenessAttributeName）。
+            if slant { let o: *mut AnyObject = msg_send![class!(NSNumber), numberWithDouble: 0.12f64]; let _: () = msg_send![attrs, setObject: o, forKey: ns_string("NSObliqueness")]; }
+            let piece: *mut AnyObject = msg_send![class!(NSAttributedString), alloc];
+            let piece: *mut AnyObject = msg_send![piece, initWithString: ns_string(s), attributes: attrs];
+            let _: () = msg_send![all, appendAttributedString: piece];
+            let _: () = msg_send![piece, release];
+            let _: () = msg_send![style, release];
+        };
+        append(&format!("{}\n", about.trim()), italic, grey, 0., true);
+        if fdl_ai::files::blank(body) { append(&format!("\n{}", empty.trim()), font(17., 0.), faint, 6., false); }
+        let mut code = false;
+        for raw in body.trim().lines() {
+            let line = raw.trim_end();
+            if line.trim_start().starts_with("```") { code = !code; continue; }
+            if code { append(&format!("\n{line}"), mono, ink, 0., false); continue; }
+            let plain = line.replace("**", "").replace("__", "");
+            let t = plain.trim_start();
+            let level = t.chars().take_while(|c| *c == '#').count();
+            if level > 0 && t[level..].starts_with(' ') {
+                let size = match level { 1 => 22., 2 => 19., _ => 17. };
+                append(&format!("\n{}", t[level..].trim()), font(size, 0.4), ink, if level == 1 { 18. } else { 12. }, false);
+            } else if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+                append(&format!("\n•  {rest}"), font(17., 0.), ink, 2., false);
+            } else if let Some(rest) = t.strip_prefix("> ") {
+                append(&format!("\n{rest}"), font(17., 0.), grey, 4., false);
+            } else if t.is_empty() {
+                continue;
+            } else {
+                append(&format!("\n{t}"), font(17., 0.), ink, 6., false);
+            }
+        }
+        let _: () = msg_send![text, setAttributedText: all];
+        let _: () = msg_send![all, release];
     }
 }

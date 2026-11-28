@@ -46,7 +46,7 @@ pub(super) fn slot(key: &'static str) -> &'static str {
     match key {
         "doc-back" | "browse-back" | "batch-back" | "trash-back" | "settings-home" | "settings-back" => "top-back",
         "doc-catalogue" | "browse-select" => "top-middle",
-        "doc-more" | "browse-options" | "hub-more" => "top-more",
+        "doc-more" | "browse-options" | "hub-more" | "assistant-more" => "top-more",
         "fab" | "fab-menu" | "doc-add" => "dock-plus",
         _ => key,
     }

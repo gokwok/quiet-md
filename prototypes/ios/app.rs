@@ -349,6 +349,11 @@ pub fn sheet_plane<E: Styled>(e: E) -> E { if is_compact() { e.border_0().rounde
 pub fn floating() -> bool { is_compact() && glass::supported() }
 
 /// 悬浮的玻璃圆钮：玻璃和图标是原生视图，这里只留 44pt 的点击区，按下时让玻璃缩一下。
+/// 设置页顶栏右边那一格（和返回钮一样大）：有的页面在这里放「⋯」（助手详情）。
+pub fn settings_trailing(page: crate::settings::Page) -> Option<AnyElement> {
+    if page == crate::settings::Page::AssistantDetail { assistant::list::more() } else { None }
+}
+
 pub fn glass_button(id: &'static str, icon: &'static str, size: f32) -> Stateful<Div> {
     div().id(id).flex_none().size(px(44.)).rounded_full().occlude()
         .child(glass::pane(id, None, Some((icon, size, glass::ink())), None))

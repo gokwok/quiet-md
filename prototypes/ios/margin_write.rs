@@ -93,7 +93,7 @@ impl Host for Ios<'_, '_> {
     fn guide(&mut self) -> String { fdl_ai::space_md::read(&Store::root_dir()).unwrap_or_default() }
     fn save_guide(&mut self, text: &str) -> Result<(), String> { fdl_ai::space_md::write(&Store::root_dir(), text).map_err(err) }
     fn file(&mut self, owner: &str, name: &str) -> String { fdl_ai::files::read(&fdl_ai::global::dir(), owner, name) }
-    fn save_file(&mut self, owner: &str, name: &str, text: &str) -> Result<(), String> { fdl_ai::files::write(&fdl_ai::global::dir(), owner, name, text).map_err(err) }
+    fn save_file(&mut self, owner: &str, name: &str, text: &str) -> Result<(), String> { fdl_ai::files::write_by(&fdl_ai::global::dir(), owner, name, text, fdl_ai::files::By::Assistant).map_err(err) }
 
     fn create(&mut self, doc: Document, parent: Option<&str>) -> Result<String, String> {
         self.tracked(|s| {
