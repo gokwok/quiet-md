@@ -34,7 +34,7 @@ impl Kind {
     pub fn parse(s: &str) -> Option<Kind> { match s { "tavern" => Some(Kind::Tavern), "agent" => Some(Kind::Agent), _ => None } }
 }
 
-/// 驱动助手的核心：种类和它的配置（酒馆是 `preset`，Agent 是 `rounds`）。两种的配置放在同一个对象里，换种类时另一种的留着；
+/// 驱动助手的核心：种类和它的配置（酒馆是 `preset`；Agent 没有配置，旧版记的轮数 `rounds` 读进来不管，原样留着）。两种的配置放在同一个对象里，换种类时另一种的留着；
 /// 不认识的种类按 Agent 跑，原样存回去。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Core { kind: String, pub config: Map<String, Value> }
@@ -47,9 +47,6 @@ impl Core {
     /// 酒馆的预设（全局库 `presets/` 里的标识）；空的是内置的「默认」。
     pub fn preset(&self) -> &str { self.config.get("preset").and_then(Value::as_str).unwrap_or_default() }
     pub fn set_preset(&mut self, id: &str) { self.config.insert("preset".into(), id.into()); }
-    /// Agent 最多调几轮工具。
-    pub fn rounds(&self) -> usize { self.config.get("rounds").and_then(Value::as_u64).map_or(crate::run::agent::ROUNDS, |n| (n as usize).clamp(1, 32)) }
-    pub fn set_rounds(&mut self, n: usize) { self.config.insert("rounds".into(), n.clamp(1, 32).into()); }
 }
 
 /// 指定的模型：哪个服务商（这台设备的偏好里的标识）的哪个模型，选的时候的显示名。

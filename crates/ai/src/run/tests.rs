@@ -64,7 +64,7 @@ fn call(id: &str, name: &str, args: &str) -> Call { Call { id: id.into(), name: 
 
 #[test]
 fn agent_loops_through_tools() {
-    let mut core = agent::Agent::new(agent::ROUNDS);
+    let mut core = agent::Agent::new();
     let script = vec![
         Reply { text: String::new(), calls: vec![call("c1", "search", r#"{"query":"导出"}"#)] },
         Reply { text: "先读一下".into(), calls: vec![call("c2", "read_document", r#"{"id":"a"}"#)] },
@@ -89,15 +89,15 @@ fn agent_loops_through_tools() {
 }
 
 #[test]
-fn agent_stops_offering_tools_after_rounds() {
-    let mut core = agent::Agent::new(agent::ROUNDS);
-    let mut script: Vec<Reply> = (0..agent::ROUNDS).map(|i| Reply { text: String::new(), calls: vec![call(&format!("c{i}"), "list_folder", "{}")] }).collect();
-    // 到了轮数还要调：不再执行，它说的就是回答。
-    script.push(Reply { text: "就这些".into(), calls: vec![call("x", "list_folder", "{}")] });
+fn agent_rounds_have_no_limit() {
+    let mut core = agent::Agent::new();
+    let mut script: Vec<Reply> = (0..40).map(|i| Reply { text: String::new(), calls: vec![call(&format!("c{i}"), "list_folder", "{}")] }).collect();
+    // 轮数不设上限：调多少轮都照做、每轮都给工具，不再调了才说完。
+    script.push(Reply { text: "就这些".into(), calls: vec![] });
     let (text, asks, used) = drive(&mut core, &shelf(), "列一下", script);
     assert_eq!(text, "就这些");
-    assert_eq!(used.len(), agent::ROUNDS);
-    assert!(asks.last().unwrap().get("tools").is_none());
+    assert_eq!((used.len(), asks.len()), (40, 41));
+    assert!(asks.iter().all(|a| a.get("tools").is_some()));
 }
 
 fn focus(picked: Option<&str>) -> Attached {
@@ -129,7 +129,7 @@ fn both_cores_carry_guide_persona_and_resources() {
     s.assistant = crate::tavern::assemble::Identity { name: "小书童".into(), description: "说话像一位老派的图书管理员。".into() };
     s.files.soul = s.assistant.description.clone();
     s.attached = vec![focus(None)];
-    let (_, asks, _) = drive(&mut agent::Agent::new(agent::ROUNDS), &s, "总结", vec![Reply { text: "好".into(), calls: vec![] }]);
+    let (_, asks, _) = drive(&mut agent::Agent::new(), &s, "总结", vec![Reply { text: "好".into(), calls: vec![] }]);
     let sys = asks[0]["messages"][0]["content"].as_str().unwrap().to_owned();
     assert!(sys.contains("Your name is 小书童.") && sys.contains("老派的图书管理员") && sys.contains("用简体中文回答") && sys.contains("《周报》(id: a)"));
     let preset = crate::tavern::library::default_preset();
@@ -197,7 +197,7 @@ fn old_chats_still_load() {
 
 #[test]
 fn agent_settles_at_paragraphs() {
-    let a = agent::Agent::new(agent::ROUNDS);
+    let a = agent::Agent::new();
     assert_eq!(a.settled("第一段"), 0);
     assert_eq!(a.settled("第一段\n\n第二"), "第一段".len());
     // 没合上的代码块不算稳。
@@ -360,7 +360,7 @@ fn agent_runs_read_tools_over_rounds() {
         Reply { text: String::new(), calls: vec![call("c4", "read_document", r#"{"id":"a","outline":true}"#), call("c5", "list_tasks", "{}")] },
         Reply { text: "这周写了《周报》，还有一项待办：写下周计划（b3）。".into(), calls: vec![] },
     ];
-    let (text, asks, used) = drive(&mut agent::Agent::new(agent::ROUNDS), &s, "我这周写了什么", script);
+    let (text, asks, used) = drive(&mut agent::Agent::new(), &s, "我这周写了什么", script);
     assert!(text.contains("写下周计划"));
     assert_eq!(used, ["查看空间", "筛选文档", "读取 SPACE.md", "读取《周报》", "查看待办"]);
     assert_eq!(asks.len(), 4);
@@ -418,12 +418,12 @@ fn user_messages_carry_time_tags() {
         Turn { role: Role::Assistant, text: "还没".into(), at: taipei(2026, 11, 23, 0, 1) },
         Turn { role: Role::User, text: "旧的".into(), at: 0 },
     ];
-    let Act::Ask(body) = agent::Agent::new(4).begin("那现在呢", &history, &s) else { panic!() };
+    let Act::Ask(body) = agent::Agent::new().begin("那现在呢", &history, &s) else { panic!() };
     let msgs: Vec<&str> = body["messages"].as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap()).collect();
     assert_eq!(msgs[1..], ["你好", "[Sun 2026-11-22 23:59 Asia/Taipei] 周报写了吗", "还没", "旧的", "[Fri 2026-11-27 09:30 Asia/Taipei] 那现在呢"]);
     assert!(!msgs[0].contains("2026-11-27") && !msgs[0].contains("09:30") && !msgs[0].contains("It is now"));
     // 同一段对话、换个时间再问：系统提示词一字不差（前缀能吃缓存）。
-    let Act::Ask(later) = agent::Agent::new(4).begin("再问", &history, &Shelf { now: taipei(2026, 11, 28, 21, 24), ..shelf() }) else { panic!() };
+    let Act::Ask(later) = agent::Agent::new().begin("再问", &history, &Shelf { now: taipei(2026, 11, 28, 21, 24), ..shelf() }) else { panic!() };
     assert_eq!(later["messages"][0], body["messages"][0]);
     assert!(later["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().starts_with("[Sat 2026-11-28 21:24 Asia/Taipei] "));
     // 没有时区名写偏移；跨日、负偏移都照偏移算。
@@ -444,7 +444,7 @@ fn deferred_tools_load_on_demand() {
         Reply { text: String::new(), calls: vec![call("c5", "memory_search", r#"{"query":"周报"}"#)] },
         Reply { text: "好".into(), calls: vec![] },
     ];
-    let (_, asks, used) = drive(&mut agent::Agent::new(agent::ROUNDS), &s, "还记得吗", script);
+    let (_, asks, used) = drive(&mut agent::Agent::new(), &s, "还记得吗", script);
     let first = names(&asks[0]);
     assert!(!first.iter().any(|n| n == "memory_search") && first.iter().any(|n| n == "load_tools") && first.iter().any(|n| n == "read_file"));
     let sys = asks[0]["messages"][0]["content"].as_str().unwrap();
@@ -461,7 +461,7 @@ fn deferred_tools_load_on_demand() {
     assert!(second.iter().any(|n| n == "memory_search") && !second.iter().any(|n| n == "load_tools"));
     assert!(names(&asks[2]).iter().any(|n| n == "memory_search"));
     // 新的一次 run 又是没加载的。
-    let (_, asks, _) = drive(&mut agent::Agent::new(agent::ROUNDS), &s, "再来", vec![Reply { text: "好".into(), calls: vec![] }]);
+    let (_, asks, _) = drive(&mut agent::Agent::new(), &s, "再来", vec![Reply { text: "好".into(), calls: vec![] }]);
     assert!(!names(&asks[0]).iter().any(|n| n == "memory_search"));
 }
 
@@ -470,7 +470,7 @@ fn deferred_tools_load_on_demand() {
 fn computer_namespace_only_when_configured() {
     let s = Shelf { computer: true, ..shelf() };
     let names = |body: &Value| body["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    let mut core = agent::Agent::new(agent::ROUNDS);
+    let mut core = agent::Agent::new();
     let Act::Ask(first) = core.begin("算一下", &[], &s) else { panic!() };
     let sys = first["messages"][0]["content"].as_str().unwrap();
     assert!(sys.contains("- computer [deferred: use load_tools to load full schema]") && sys.contains(prompt::COMPUTER_LINE) && sys.contains("load the computer namespace"));
@@ -494,7 +494,7 @@ fn long_talk() -> Vec<Turn> {
 fn long_conversations_compact() {
     let s = shelf();
     let history = long_talk();
-    let mut core = agent::Agent::new(agent::ROUNDS).budget(3000);
+    let mut core = agent::Agent::new().budget(3000);
     let Act::Compact(p) = core.begin("接着说", &history, &s) else { panic!("该先压缩") };
     let asked = p.body["messages"][1]["content"].as_str().unwrap();
     assert!(asked.contains("Turns #1–#10:") && asked.contains("#1 [Fri 2026-11-20 08:00 Asia/Taipei] user: 第1句") && asked.contains("#10 ") && !asked.contains("#11 "));
@@ -503,7 +503,7 @@ fn long_conversations_compact() {
     assert_eq!((summary.upto, summary.until), (10, history[9].at));
     let Act::Ask(body) = core.compacted(&s, Some(summary.clone())) else { panic!() };
     let msgs = body["messages"].as_array().unwrap();
-    let Act::Ask(plain) = agent::Agent::new(agent::ROUNDS).begin("接着说", &history[..2], &s) else { panic!() };
+    let Act::Ask(plain) = agent::Agent::new().begin("接着说", &history[..2], &s) else { panic!() };
     assert_eq!(msgs[0], plain["messages"][0], "系统提示词不变");
     assert!(msgs[1]["role"] == "system" && msgs[1]["content"].as_str().unwrap().contains("Turns #1–#10") && msgs[1]["content"].as_str().unwrap().ends_with("前面聊了十句。"));
     let rest: Vec<&str> = msgs[2..].iter().map(|m| m["content"].as_str().unwrap()).collect();
@@ -517,20 +517,20 @@ fn long_conversations_compact() {
     more.push(Turn { role: Role::User, text: "接着说".into(), at: taipei(2026, 11, 20, 9, 0) });
     more.push(Turn { role: Role::Assistant, text: "好".into(), at: taipei(2026, 11, 20, 9, 1) });
     let with = Shelf { summary: Some(summary.clone()), ..shelf() };
-    let Act::Ask(second) = agent::Agent::new(agent::ROUNDS).budget(3000).begin("还有呢", &more, &with) else { panic!("不该重算") };
+    let Act::Ask(second) = agent::Agent::new().budget(3000).begin("还有呢", &more, &with) else { panic!("不该重算") };
     let m = second["messages"].as_array().unwrap();
     assert!(m.len() == 7 && m[1]["content"].as_str().unwrap().ends_with("前面聊了十句。") && m[2]["content"].as_str().unwrap().contains("第11句"));
     // 重问拿掉了后面的几句：对不上了。
     assert!(summary.fits(&history) && !summary.fits(&history[..9]) && !summary.fits(&long_talk().into_iter().map(|t| Turn { at: 1, ..t }).collect::<Vec<_>>()));
     // 没总结成：整段原文照发。
-    let mut core = agent::Agent::new(agent::ROUNDS).budget(3000);
+    let mut core = agent::Agent::new().budget(3000);
     let Act::Compact(_) = core.begin("接着说", &history, &s) else { panic!() };
     let Act::Ask(full) = core.compacted(&s, None) else { panic!() };
     assert_eq!(full["messages"].as_array().unwrap().len(), 14);
     // 又长了：上一段总结和新的一截一起再总结。
     let mut longer = history.clone();
     longer.extend(long_talk().into_iter().map(|t| Turn { at: t.at + 86_400, ..t }));
-    let Act::Compact(again) = agent::Agent::new(agent::ROUNDS).budget(3000).begin("再说", &longer, &with) else { panic!("该再压缩") };
+    let Act::Compact(again) = agent::Agent::new().budget(3000).begin("再说", &longer, &with) else { panic!("该再压缩") };
     let asked = again.body["messages"][1]["content"].as_str().unwrap();
     assert!(asked.contains("Earlier summary (turns #1–#10):\n前面聊了十句。") && asked.contains("Turns #11–#22:") && !asked.contains("#1 "));
     assert_eq!(again.done("又聊了一些").unwrap().upto, 22);

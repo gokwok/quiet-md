@@ -140,7 +140,7 @@ fn write_tools_always_offered() {
     let mut lib = Lib::new();
     let shelf = lib.shelf();
     // 没有只读：读的七样（回想要先加载）、写的十一样和 load_tools，提示里说了能改、危险的几样会先问。
-    let Act::Ask(body) = agent::Agent::new(4).begin("改一下", &[], &shelf) else { panic!() };
+    let Act::Ask(body) = agent::Agent::new().begin("改一下", &[], &shelf) else { panic!() };
     let names: Vec<&str> = body["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
     assert_eq!(names.len(), 19);
     assert!(write::NAMES.iter().all(|n| names.contains(n)));
@@ -546,7 +546,7 @@ fn generate_image_checks_places_and_rolls_back() {
 fn generate_image_is_a_write_tool() {
     let mut lib = Lib::new();
     let shelf = lib.shelf();
-    let Act::Ask(body) = agent::Agent::new(4).begin("画一只猫", &[], &shelf) else { panic!() };
+    let Act::Ask(body) = agent::Agent::new().begin("画一只猫", &[], &shelf) else { panic!() };
     assert!(body["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "generate_image"));
     assert!(body["messages"][0]["content"].as_str().unwrap().contains("generate_image"));
     assert!(write::is_write("generate_image") && write::confirm(&shelf, &call("generate_image", serde_json::json!({ "prompt": "cat" }))).is_none());
@@ -557,7 +557,7 @@ fn generate_image_is_a_write_tool() {
 /// 返回最后的回答（停了是 `None`）、每份请求体和确认卡上的话。
 fn run_with(lib: &mut Lib, shelf: &mut Shelf, log: &mut Changes, mut script: Vec<Reply>, answer: Option<bool>) -> (Option<String>, Vec<Value>, Vec<String>) {
     script.reverse();
-    let mut core = agent::Agent::new(8);
+    let mut core = agent::Agent::new();
     let (mut asks, mut asked) = (vec![], vec![]);
     let mut act = core.begin("整理一下", &[], shelf);
     loop {

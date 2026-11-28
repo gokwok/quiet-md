@@ -1,5 +1,5 @@
 //! Agent 核心：ReAct 式循环。每一轮把对话、工具调用和结果整段发给模型，模型要调工具就调，不调了它说的就是回答。
-//! 工具是读的（`tools`）和写的（`write`），一轮可以调好几个。最多 `rounds` 轮（助手的核心配置，默认 `ROUNDS`），到了就不再给工具，让它照已经读到的回答。
+//! 工具是读的（`tools`）和写的（`write`），一轮可以调好几个。轮数不设上限：模型不再调工具才算说完，用户随时可以停（宿主停掉这次 run）。
 //!
 //! 一轮的调用照顺序做：要用户先点头的（`write::confirm`）单独交出 `Act::Confirm`，它前后不用问的成批交出 `Act::Use`；
 //! `load_tools` 核心自己答（`deferred`），不交给宿主；都有了结果（不同意的结果是 `write::DECLINED`）才照原来的顺序交回模型、问下一轮。
@@ -19,15 +19,14 @@ use std::collections::BTreeSet;
 
 use super::{Act, Call, Core, Reply, Role, Shaped, Shelf, Turn, compact, deferred, prompt, write};
 
-/// 默认最多几轮工具调用。
-pub const ROUNDS: usize = 8;
-
 /// `queue`：这一轮还没做的调用；`done`：做完的（照顺序）；`loaded`：这次 run 加载过的几组工具；
 /// `budget`：之前的对话超过多少 token 就压缩（`compact::BUDGET`）；`waiting`：等总结时先记着的这句话和之前的对话。
-pub struct Agent { limit: usize, messages: Vec<Value>, rounds: usize, queue: VecDeque<Call>, done: Vec<(Call, String)>, loaded: BTreeSet<String>, budget: usize, waiting: Option<(String, Vec<Turn>)> }
+pub struct Agent { messages: Vec<Value>, queue: VecDeque<Call>, done: Vec<(Call, String)>, loaded: BTreeSet<String>, budget: usize, waiting: Option<(String, Vec<Turn>)> }
+
+impl Default for Agent { fn default() -> Agent { Agent::new() } }
 
 impl Agent {
-    pub fn new(limit: usize) -> Agent { Agent { limit: limit.max(1), messages: vec![], rounds: 0, queue: VecDeque::new(), done: vec![], loaded: BTreeSet::new(), budget: compact::BUDGET, waiting: None } }
+    pub fn new() -> Agent { Agent { messages: vec![], queue: VecDeque::new(), done: vec![], loaded: BTreeSet::new(), budget: compact::BUDGET, waiting: None } }
     /// 换一个压缩预算（token）。
     pub fn budget(mut self, n: usize) -> Agent { self.budget = n.max(1); self }
 
@@ -60,9 +59,7 @@ impl Agent {
     }
 
     fn body(&self, shelf: &Shelf) -> Value {
-        let mut body = json!({ "messages": self.messages });
-        if self.rounds < self.limit { body["tools"] = deferred::offered(shelf, &self.loaded); }
-        body
+        json!({ "messages": self.messages, "tools": deferred::offered(shelf, &self.loaded) })
     }
 }
 
@@ -73,7 +70,7 @@ pub(super) fn title(t: &str) -> &str { if t.trim().is_empty() { "无标题" } el
 
 impl Core for Agent {
     fn begin(&mut self, input: &str, history: &[Turn], shelf: &Shelf) -> Act {
-        (self.rounds, self.queue, self.done, self.loaded, self.waiting) = (0, VecDeque::new(), vec![], BTreeSet::new(), None);
+        (self.queue, self.done, self.loaded, self.waiting) = (VecDeque::new(), vec![], BTreeSet::new(), None);
         let summary = shelf.summary.as_ref().filter(|s| s.fits(history));
         if let Some(p) = compact::plan(shelf, history, summary, input, self.budget) {
             self.waiting = Some((input.to_owned(), history.to_vec()));
@@ -90,12 +87,11 @@ impl Core for Agent {
     }
 
     fn reply(&mut self, shelf: &Shelf, reply: Reply) -> Act {
-        if reply.calls.is_empty() || self.rounds >= self.limit { return Act::Finish(reply.text); }
+        if reply.calls.is_empty() { return Act::Finish(reply.text); }
         let calls: Vec<Value> = reply.calls.iter().map(|c| json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": c.args } })).collect();
         let mut m = json!({ "role": "assistant", "content": reply.text, "tool_calls": calls });
         if reply.text.is_empty() { m["content"] = Value::Null; }
         self.messages.push(m);
-        self.rounds += 1;
         self.queue = reply.calls.into();
         self.next(shelf)
     }

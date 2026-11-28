@@ -382,7 +382,7 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     shelf.summary = c.summary.clone();
     let seed = fdl_core::time::now_ms();
     let core: Box<dyn Core> = match core_of(&c, &a) {
-        Kind::Agent => Box::new(run::agent::Agent::new(a.core.rounds())),
+        Kind::Agent => Box::new(run::agent::Agent::new()),
         Kind::Tavern => {
             let d = super::assist::dir();
             let preset = match library::load(&d, a.core.preset()) { Ok(p) => p, Err(e) => return toast(e) };

@@ -25,7 +25,7 @@ fn load_save_and_builtin() {
     assert_eq!(a.list.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["marginai", "muse"]);
     assert_eq!((a.list[0].name.as_str(), a.list[0].greeting.as_str()), ("我的 MarginAI", "你好"));
     let m = a.get("muse").unwrap().clone();
-    assert_eq!((m.core.kind(), m.core.rounds(), m.voice.as_deref(), m.character.as_deref()), (Kind::Agent, 3, Some("v1"), None));
+    assert_eq!((m.core.kind(), m.voice.as_deref(), m.character.as_deref()), (Kind::Agent, Some("v1"), None));
     assert_eq!(m.model.as_ref().map(|x| x.model.as_str()), Some("m"));
     a.save(&t).unwrap();
     let raw: Value = serde_json::from_slice(&std::fs::read(t.join(FILE)).unwrap()).unwrap();
@@ -39,7 +39,7 @@ fn load_save_and_builtin() {
     muse.core.set_kind(Kind::Tavern);
     muse.core.set_preset("p1");
     muse.core.set_kind(Kind::Agent);
-    assert_eq!((muse.core.preset(), muse.core.rounds()), ("p1", 3));
+    assert_eq!((muse.core.preset(), muse.core.config.get("rounds")), ("p1", Some(&serde_json::json!(3))));
 
     assert!(!a.remove(BUILTIN) && a.list.len() == 2);
     assert!(a.duplicate("muse", "muse2", "缪斯 副本") && a.list[2].id == "muse2" && a.list[2].voice.as_deref() == Some("v1"));
