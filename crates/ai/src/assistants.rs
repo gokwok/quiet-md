@@ -1,8 +1,8 @@
 //! MarginAI 的助手：有名字、头像、设定和开场白，由一个核心驱动（酒馆或 Agent），带默认权限、模型、形象和声线。
 //! 存在全局库（`global`）的 `assistants.json`，所有空间共用；读得宽松：坏掉的条目跳过，缺的字段按默认。
-//! 总有一个内置的「MarginAI」（标识 `marginai`，Agent 核心）：能改不能删，排在最前。
+//! 总有一个内置的助手（标识 `marginai`，默认叫 Margin，Agent 核心）：能改不能删，排在最前。
 //!
-//! 用哪个助手：对话自己选的 > 空间的默认助手（`space.json` 的 `assistant`）> 内置的 MarginAI（`resolve`）。
+//! 用哪个助手：对话自己选的 > 空间的默认助手（`space.json` 的 `assistant`）> 内置的助手（`resolve`）。
 //! 迁移（`migrate`）：写作设置里的每个助手卡片（`Settings::chars`）变成一个酒馆核心的助手（预设是写作设置选中的那份），
 //! 同名同设定的合成一个；并过的卡片记下标识，不再并第二次（之后从别的空间并进来的卡片下次照样并）。
 use std::collections::BTreeSet;
@@ -84,10 +84,8 @@ impl Assistant {
     pub fn new(id: &str, name: &str, core: Core) -> Assistant {
         Assistant { id: id.into(), name: name.into(), avatar: None, description: String::new(), greeting: String::new(), core, permission: Permission::Read, model: None, character: None, voice: None }
     }
-    /// 内置的 MarginAI。
-    pub fn builtin() -> Assistant {
-        Assistant { description: "你是 MarginAI，住在用户笔记旁边的助手。先读再答，说话简洁；拿不准的地方直说。".into(), ..Assistant::new(BUILTIN, "MarginAI", Core::agent()) }
-    }
+    /// 内置的助手：叫 Margin，设定空着（性格在基础提示词里）。已经存过的照存的读。
+    pub fn builtin() -> Assistant { Assistant::new(BUILTIN, "Margin", Core::agent()) }
     pub fn is_builtin(&self) -> bool { self.id == BUILTIN }
 
     fn read(v: &Value) -> Option<Assistant> {

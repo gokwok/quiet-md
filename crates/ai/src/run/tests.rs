@@ -102,17 +102,17 @@ fn focus(picked: Option<&str>) -> Attached {
 #[test]
 fn resources_fill_context() {
     let mut s = shelf();
-    assert!(agent::system(&s).contains("没有附带资源"));
+    assert!(prompt::system(&s).contains("attached nothing"));
     s.attached = vec![focus(None)];
-    let doc = agent::system(&s);
+    let doc = prompt::system(&s);
     assert!(doc.contains("《周报》(id: a)") && doc.contains("# 周报"));
     s.attached = vec![focus(Some("下周做同步。")), Attached::Folder { id: "f".into(), name: "工作".into(), docs: vec!["b".into()] }];
-    let both = agent::system(&s);
-    assert!(both.contains("里的这些内容") && both.contains("下周做同步。") && both.contains("文件夹「工作」") && both.contains("《读书笔记》(id: b)"));
+    let both = prompt::system(&s);
+    assert!(both.contains("these blocks from 《周报》") && both.contains("下周做同步。") && both.contains("folder \"工作\"") && both.contains("《读书笔记》(id: b)"));
     assert!(tavern::material(&shelf()).contains("3 篇文档"));
     s.attached = vec![focus(None)];
     assert!(tavern::material(&s).contains("本周完成了导出功能"));
-    assert!(both.contains("文件夹「工作」(id: f)"));
+    assert!(both.contains("folder \"工作\" (id: f)"));
 }
 
 /// 两个核心的请求里都有空间说明、助手的设定和附带的资源。
@@ -124,7 +124,7 @@ fn both_cores_carry_guide_persona_and_resources() {
     s.attached = vec![focus(None)];
     let (_, asks, _) = drive(&mut agent::Agent::new(agent::ROUNDS), &s, "总结", vec![Reply { text: "好".into(), calls: vec![] }]);
     let sys = asks[0]["messages"][0]["content"].as_str().unwrap().to_owned();
-    assert!(sys.starts_with("你叫小书童") && sys.contains("老派的图书管理员") && sys.contains("用简体中文回答") && sys.contains("《周报》(id: a)"));
+    assert!(sys.contains("Your name is 小书童.") && sys.contains("老派的图书管理员") && sys.contains("用简体中文回答") && sys.contains("《周报》(id: a)"));
     let preset = crate::tavern::library::default_preset();
     let me = crate::tavern::assemble::Identity { name: "我".into(), description: String::new() };
     let (_, asks, _) = drive(&mut tavern::Tavern::new(preset, s.assistant.clone(), me, "m".into(), 1), &s, "总结", vec![Reply { text: "好".into(), calls: vec![] }]);
@@ -270,12 +270,12 @@ fn read_document_pages_outlines_and_space_md() {
     assert!(tool(&s, "read_document", r#"{"id":"cloud"}"#).contains("现在读不出来"));
     // SPACE.md。
     assert!(tool(&s, "read_document", r#"{"id":"SPACE.md"}"#).contains("还没有 SPACE.md"));
-    s.guide = format!("# 空间说明\n\n{}", "长".repeat(agent::GUIDE + 50));
-    assert!(tool(&s, "read_document", r#"{"id":"space.md"}"#).ends_with(&"长".repeat(agent::GUIDE + 50)));
-    let sys = agent::system(&s);
-    assert!(sys.contains("read_document(\"SPACE.md\")") && !sys.contains(&"长".repeat(agent::GUIDE)), "系统提示词里只放开头");
+    s.guide = format!("# 空间说明\n\n{}", "长".repeat(prompt::GUIDE + 50));
+    assert!(tool(&s, "read_document", r#"{"id":"space.md"}"#).ends_with(&"长".repeat(prompt::GUIDE + 50)));
+    let sys = prompt::system(&s);
+    assert!(sys.contains("read_document(\"SPACE.md\")") && !sys.contains(&"长".repeat(prompt::GUIDE)), "系统提示词里只放开头");
     s.guide = "短说明".into();
-    assert!(!agent::system(&s).contains("太长"));
+    assert!(!prompt::system(&s).contains("SPACE.md is long"));
 }
 
 #[test]
@@ -342,5 +342,28 @@ fn agent_runs_read_tools_over_rounds() {
     let tasks = msgs[9]["content"].as_str().unwrap();
     assert!(tasks.contains("- [ ] [b") && tasks.contains("] 写下周计划"), "{tasks}");
     let sys = msgs[0]["content"].as_str().unwrap();
-    assert!(sys.contains("list_tasks") && sys.contains("块号") && sys.contains("只读不写"));
+    assert!(sys.contains("list_tasks") && sys.contains("block id") && sys.contains("read-only"));
+}
+
+/// 系统提示词的几层照顺序：基础提示词（原文完整，占位符已换）、工具、设定和 SPACE.md、现场。用户写的 `{{…}}` 不换。
+#[test]
+fn system_prompt_layers_in_order() {
+    let mut s = shelf();
+    s.model = "Claude Opus".into();
+    s.assistant = crate::tavern::assemble::Identity { name: "小书童".into(), description: "说话像老派的图书管理员，{{model}} 原样。".into() };
+    s.guide = "周报放在「工作 / 周报」。".into();
+    s.attached = vec![focus(None)];
+    let sys = prompt::system(&s);
+    assert!(!sys.contains("{{name}}") && sys.contains("you are running on Claude Opus, which the user chose."));
+    // 基础提示词除了占位符一字不差，在最前面。
+    let base = prompt::BASE.replace("{{model}}", "Claude Opus");
+    assert!(sys.starts_with(base.trim_end()), "基础提示词在最前面、原文完整");
+    assert!(prompt::BASE.contains("{{model}}") && prompt::BASE.starts_with("## Who You Are") && prompt::BASE.trim_end().ends_with("Do not emit any commentary text."));
+    let at = |needle: &str| sys.find(needle).unwrap_or_else(|| panic!("没有「{needle}」"));
+    let order = [at("## Commentary"), at("## Tools in This Conversation"), at("## Your Persona"), at("Your name is 小书童."), at("## SPACE.md"), at("## Right Now"), at("《周报》(id: a). It begins")];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+    assert!(sys.contains("{{model}} 原样"));
+    // 没设定、没选模型：只有名字，模型有个说法。
+    let plain = prompt::system(&Shelf { assistant: Default::default(), ..shelf() });
+    assert!(plain.contains("Your name is Margin.") && plain.contains("running on an AI model") && !plain.contains("## SPACE.md"));
 }

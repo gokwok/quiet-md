@@ -143,7 +143,7 @@ fn write_tools_only_when_editable() {
     let mut core = agent::Agent::new(4);
     let Act::Ask(body) = core.begin("改一下", &[], &shelf) else { panic!() };
     assert_eq!(body["tools"].as_array().unwrap().len(), 6);
-    assert!(body["messages"][0]["content"].as_str().unwrap().contains("只读不写"));
+    assert!(body["messages"][0]["content"].as_str().unwrap().contains("read-only"));
     let mut log = Changes::default();
     let out = w(&mut shelf, &mut lib, &mut log, "replace_text", serde_json::json!({ "doc": id, "edits": [{ "old": "第一", "new": "第二" }] }));
     assert!(out.starts_with("错误：这段对话是只读的"), "{out}");
@@ -155,7 +155,7 @@ fn write_tools_only_when_editable() {
     let names: Vec<&str> = body["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
     assert_eq!(names.len(), 16);
     assert!(write::NAMES.iter().all(|n| names.contains(n)));
-    assert!(body["messages"][0]["content"].as_str().unwrap().contains("你可以改这个空间的文档"));
+    assert!(body["messages"][0]["content"].as_str().unwrap().contains("you can change the space"));
 }
 
 #[test]

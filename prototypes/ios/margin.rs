@@ -347,7 +347,8 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     let Some((c, resources, space)) = PAGE.with(|p| p.borrow().as_ref().map(|p| (p.chat.clone(), p.resources.clone(), p.space.clone()))) else { return };
     let a = who(&c, space.as_deref());
     let Some((base, key, model, effort)) = assistant::text::for_model(a.model.as_ref()) else { return toast(tr("先在 设置 › 模型 里选择模型", "Choose a model in Settings › Models first").into()) };
-    let shelf = shelf(w, &resources, &a, c.permission, cx);
+    let mut shelf = shelf(w, &resources, &a, c.permission, cx);
+    shelf.model = assistant::text::display(a.model.as_ref(), &model);
     let mut history = c.history();
     // 开场白这次才记进对话：第一次请求里也要有它。
     if c.items.is_empty() && !a.greeting.trim().is_empty() { history.insert(0, run::Turn { role: Role::Assistant, text: a.greeting.trim().to_owned() }); }

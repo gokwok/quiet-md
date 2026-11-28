@@ -17,6 +17,7 @@
 pub mod agent;
 pub mod changes;
 pub mod chat;
+pub mod prompt;
 pub mod tavern;
 pub mod tools;
 pub mod write;
@@ -117,6 +118,8 @@ pub struct Shelf {
     pub refs: Arc<Mutex<Refs>>,
     /// 这句话附带的资源（照 `Resource` 的顺序；找不到的不在）。
     pub attached: Vec<Attached>,
+    /// 用户选的模型的显示名（填进基础提示词的 `{{model}}`）。
+    pub model: String,
     /// 助手能不能改文档：可编辑时才有写的工具（`write`）。
     pub permission: Permission,
     pub now: Option<(i64, u32, u32, u32, u32)>,
@@ -157,8 +160,8 @@ impl Shelf {
     }
     /// 附带的这篇（完整的 Markdown）。
     pub fn focus(&self, id: &str) -> Option<&Focus> { self.attached.iter().find_map(|a| match a { Attached::Doc(f) if f.id == id => Some(f), _ => None }) }
-    /// 助手的名字，没起名是「MarginAI」。
-    pub fn name(&self) -> &str { if self.assistant.name.trim().is_empty() { "MarginAI" } else { self.assistant.name.trim() } }
+    /// 助手的名字，没起名是「Margin」。
+    pub fn name(&self) -> &str { if self.assistant.name.trim().is_empty() { "Margin" } else { self.assistant.name.trim() } }
 }
 
 /// 之前的对话（按顺序，不含这次的话）。

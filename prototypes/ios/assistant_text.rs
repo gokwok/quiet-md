@@ -130,6 +130,13 @@ pub(crate) fn for_model(m: Option<&fdl_ai::assistants::Model>) -> Option<(String
     }).or_else(main)
 }
 
+/// 模型的显示名（填进助手的提示词）：助手指定的、主模型和快速模型选的时候记下的名字，都没有就是模型标识。
+pub(crate) fn display(m: Option<&fdl_ai::assistants::Model>, model: &str) -> String {
+    let p = prefs();
+    m.filter(|m| m.model == model).map(|m| m.name.clone()).into_iter().chain([&p.text_main, &p.text_fast].into_iter().filter(|s| s.model == model).map(|s| s.name.clone()))
+        .find(|n| !n.trim().is_empty()).unwrap_or_else(|| model.to_owned())
+}
+
 fn find(id: &str) -> Option<Provider> { prefs().text_providers.into_iter().find(|p| p.id == id) }
 
 /// 进文本的几页：重新看一眼钥匙串；哪家的模型列表还没有、地址变了或上次失败了，就去取。
