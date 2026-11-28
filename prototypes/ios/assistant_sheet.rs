@@ -11,6 +11,8 @@ use super::ns_string;
 
 #[repr(C)] #[derive(Clone, Copy)] struct Insets { top: f64, left: f64, bottom: f64, right: f64 }
 unsafe impl Encode for Insets { const ENCODING: Encoding = Encoding::Struct("UIEdgeInsets", &[const { Encoding::Double }; 4]); }
+#[repr(C)] #[derive(Clone, Copy)] struct Affine { a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64 }
+unsafe impl Encode for Affine { const ENCODING: Encoding = Encoding::Struct("CGAffineTransform", &[const { Encoding::Double }; 6]); }
 
 /// 弹出来改 `value`；点完成时把改后的字交给 `done`（没改也交）。`mono` 用等宽字（正则）。返回假是没弹出来（上面正弹着别的）。
 pub fn edit(title: &str, value: &str, mono: bool, done: impl Fn(String) + 'static) -> bool {
@@ -283,6 +285,16 @@ pub fn file(f: File) -> bool {
     }
 }
 
+/// 上面正弹着系统的卡片（阅读、编辑、确认框）：底下的页面看不见，动效先停。
+pub fn covered() -> bool {
+    unsafe {
+        let host = super::super::files::root_controller();
+        if host.is_null() { return false; }
+        let p: *mut AnyObject = msg_send![host, presentedViewController];
+        !p.is_null()
+    }
+}
+
 /// 系统的确认框（红色的确定），点了确定才 `ok`。从最上面那张弹出。
 pub fn confirm(title: &str, body: &str, action: &str, ok: impl Fn() + 'static) -> bool {
     unsafe {
@@ -314,13 +326,19 @@ fn confirm_from(host: *mut AnyObject, title: &str, body: &str, action: &str, ok:
 unsafe fn render(text: *mut AnyObject, about: &str, body: &str, empty: &str) {
     unsafe {
         let font = |size: f64, weight: f64| -> *mut AnyObject { msg_send![class!(UIFont), systemFontOfSize: size, weight: weight] };
-        let italic: *mut AnyObject = msg_send![class!(UIFont), italicSystemFontOfSize: 15f64];
+        // 中文字体没有斜体：说明那段用斜切过的系统字（字形矩阵里切 12°），中英文一起斜。
+        let italic: *mut AnyObject = {
+            let base: *mut AnyObject = msg_send![class!(UIFont), systemFontOfSize: 15f64];
+            let d: *mut AnyObject = msg_send![base, fontDescriptor];
+            let d: *mut AnyObject = msg_send![d, fontDescriptorWithMatrix: Affine { a: 1., b: 0., c: 0.21, d: 1., tx: 0., ty: 0. }];
+            msg_send![class!(UIFont), fontWithDescriptor: d, size: 15f64]
+        };
         let mono: *mut AnyObject = msg_send![class!(UIFont), monospacedSystemFontOfSize: 15f64, weight: 0f64];
         let ink: *mut AnyObject = msg_send![class!(UIColor), labelColor];
         let grey: *mut AnyObject = msg_send![class!(UIColor), secondaryLabelColor];
         let faint: *mut AnyObject = msg_send![class!(UIColor), tertiaryLabelColor];
         let all: *mut AnyObject = msg_send![class!(NSMutableAttributedString), new];
-        let append = |s: &str, font: *mut AnyObject, color: *mut AnyObject, before: f64, slant: bool| {
+        let append = |s: &str, font: *mut AnyObject, color: *mut AnyObject, before: f64| {
             let style: *mut AnyObject = msg_send![class!(NSMutableParagraphStyle), new];
             let _: () = msg_send![style, setLineSpacing: 4f64];
             let _: () = msg_send![style, setParagraphSpacingBefore: before];
@@ -328,35 +346,33 @@ unsafe fn render(text: *mut AnyObject, about: &str, body: &str, empty: &str) {
             let _: () = msg_send![attrs, setObject: font, forKey: ns_string("NSFont")];
             let _: () = msg_send![attrs, setObject: color, forKey: ns_string("NSColor")];
             let _: () = msg_send![attrs, setObject: style, forKey: ns_string("NSParagraphStyle")];
-            // 中文字体没有斜体：说明那段再压一点倾斜（NSObliquenessAttributeName）。
-            if slant { let o: *mut AnyObject = msg_send![class!(NSNumber), numberWithDouble: 0.12f64]; let _: () = msg_send![attrs, setObject: o, forKey: ns_string("NSObliqueness")]; }
             let piece: *mut AnyObject = msg_send![class!(NSAttributedString), alloc];
             let piece: *mut AnyObject = msg_send![piece, initWithString: ns_string(s), attributes: attrs];
             let _: () = msg_send![all, appendAttributedString: piece];
             let _: () = msg_send![piece, release];
             let _: () = msg_send![style, release];
         };
-        append(&format!("{}\n", about.trim()), italic, grey, 0., true);
-        if fdl_ai::files::blank(body) { append(&format!("\n{}", empty.trim()), font(17., 0.), faint, 6., false); }
+        append(&format!("{}\n", about.trim()), italic, grey, 0.);
+        if fdl_ai::files::blank(body) { append(&format!("\n{}", empty.trim()), font(17., 0.), faint, 6.); }
         let mut code = false;
         for raw in body.trim().lines() {
             let line = raw.trim_end();
             if line.trim_start().starts_with("```") { code = !code; continue; }
-            if code { append(&format!("\n{line}"), mono, ink, 0., false); continue; }
+            if code { append(&format!("\n{line}"), mono, ink, 0.); continue; }
             let plain = line.replace("**", "").replace("__", "");
             let t = plain.trim_start();
             let level = t.chars().take_while(|c| *c == '#').count();
             if level > 0 && t[level..].starts_with(' ') {
                 let size = match level { 1 => 22., 2 => 19., _ => 17. };
-                append(&format!("\n{}", t[level..].trim()), font(size, 0.4), ink, if level == 1 { 18. } else { 12. }, false);
+                append(&format!("\n{}", t[level..].trim()), font(size, 0.4), ink, if level == 1 { 18. } else { 12. });
             } else if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
-                append(&format!("\n•  {rest}"), font(17., 0.), ink, 2., false);
+                append(&format!("\n•  {rest}"), font(17., 0.), ink, 2.);
             } else if let Some(rest) = t.strip_prefix("> ") {
-                append(&format!("\n{rest}"), font(17., 0.), grey, 4., false);
+                append(&format!("\n{rest}"), font(17., 0.), grey, 4.);
             } else if t.is_empty() {
                 continue;
             } else {
-                append(&format!("\n{t}"), font(17., 0.), ink, 6., false);
+                append(&format!("\n{t}"), font(17., 0.), ink, 6.);
             }
         }
         let _: () = msg_send![text, setAttributedText: all];

@@ -508,14 +508,20 @@ fn about(name: &str) -> (&'static str, &'static str) {
 }
 
 /// 卡片上的光泽：一道带弧度的柔光斜着慢慢扫过，几张错开。按行切成细条画（GPUI 的渐变只有两头），每条是左右两段渐变、中间最亮；
-/// 两头、上下边淡下去，圆角处不露。不在屏幕上、开了「减弱动态效果」时不动也不出帧。
+/// 两头、上下边淡下去，圆角处不露。不在屏幕上、被系统的卡片盖着、开了「减弱动态效果」时不动也不出帧。
 fn sheen(phase: f32, dark: bool) -> impl IntoElement {
     const CYCLE: f32 = 9.;
     const SWEEP: f32 = 3.6;
-    canvas(move |bounds, window, _| {
+    canvas(move |bounds, window, cx| {
         let view = window.viewport_size();
-        let shown = bounds.bottom() > px(0.) && bounds.top() < view.height;
+        let covered = sheet::covered();
+        let shown = bounds.bottom() > px(0.) && bounds.top() < view.height && !covered;
         if shown && !still() { window.request_animation_frame(); }
+        // 盖着时半秒看一眼，卡片收起后接着动（收起时 GPUI 不一定有事要画）。同时只排一个。
+        thread_local! { static WAITING: Cell<bool> = const { Cell::new(false) }; }
+        if covered && !still() && !WAITING.with(|w| w.replace(true)) {
+            window.spawn(cx, async move |cx| { cx.background_executor().timer(Duration::from_millis(500)).await; WAITING.with(|w| w.set(false)); let _ = cx.update(|window, _| window.refresh()); }).detach();
+        }
         shown
     }, move |bounds, shown, window, _| {
         if !shown || still() { return; }
