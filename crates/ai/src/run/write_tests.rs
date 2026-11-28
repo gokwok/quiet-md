@@ -683,3 +683,19 @@ fn memory_saved_shows_up_next_time() {
     assert!(log.undo(&mut lib).is_empty());
     assert!(lib.file("muse", "MEMORY.md").is_empty());
 }
+
+/// 内置说明只读：写的工具碰到就说只读、不问用户、不记改动。
+#[test]
+fn margin_docs_are_read_only() {
+    let mut lib = Lib::new();
+    let mut shelf = lib.shelf();
+    let mut log = Changes::default();
+    let id = "margin-docs/memory.md";
+    assert!(write::confirm(&shelf, &call("trash", serde_json::json!({ "ids": [id] }))).is_none());
+    for (name, args) in [("trash", serde_json::json!({ "ids": [id] })), ("rename", serde_json::json!({ "id": id, "name": "x" })), ("insert_blocks", serde_json::json!({ "doc": id, "markdown": "x" })),
+        ("replace_text", serde_json::json!({ "doc": "Margin-Docs/assistants.md", "edits": [{ "old": "a", "new": "b" }] })), ("move", serde_json::json!({ "ids": ["x"], "to": "margin-docs" }))] {
+        assert_eq!(w(&mut shelf, &mut lib, &mut log, name, args), format!("错误：{}", docs::READ_ONLY), "{name}");
+    }
+    assert!(log.is_empty());
+    assert!(read(&shelf, id).starts_with("margin-docs/memory.md（内置说明，只读）"));
+}

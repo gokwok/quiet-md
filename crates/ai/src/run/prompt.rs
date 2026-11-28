@@ -36,7 +36,7 @@ pub const TOOLS: &str = "## Tools in This Conversation\n\
         Only the tools in this request's tool list exist right now, plus the deferred namespaces listed at the end of this section \
         (call load_tools to get their tools).{missing}\n\n\
         To look around the space: list_folder (folders and an overview of the space), search (find documents, or search inside one), \
-        read_document (read a document, or SPACE.md), list_tasks (tasks and reminders), backlinks (who links to a document), list_trash (recently deleted). \
+        read_document (read a document, SPACE.md, or a Margin doc such as margin-docs/assistants.md; list_folder(\"margin-docs\") lists them), list_tasks (tasks and reminders), backlinks (who links to a document), list_trash (recently deleted). \
         When you need what is in a document, look it up and read it first; never make up content the documents don't have. \
         Calls that don't depend on each other can go in the same round.\n\n\
         You can also change the space. Edit document bodies with insert_blocks (add new blocks), update_blocks (rewrite or delete blocks) \
@@ -66,10 +66,9 @@ fn section(name: &str, text: &str, cap: usize, about: &str) -> String {
 
 /// 第 2 层整段：说明，加上几组工具（延迟加载的标出来）。
 pub fn tools(shelf: &Shelf) -> String {
-    // 基础提示词里提到、这次还没有的（没配电脑时的电脑、还没做的 margin-docs/）：说清楚用不了。
-    let missing: Vec<&str> = [(!shelf.computer).then_some("your computer"), Some("margin-docs/")].into_iter().flatten().collect();
-    let missing = if missing.is_empty() { String::new() } else {
-        format!(" Anything else these instructions mention that is in neither (such as {}) is not available yet: don't claim to use it, and tell the user plainly when a task needs it.", missing.join(" or "))
+    // 基础提示词里提到、这次没有的（没配电脑时的电脑）：说清楚用不了。
+    let missing = if shelf.computer { String::new() } else {
+        " Anything else these instructions mention that is in neither (such as your computer) is not available yet: don't claim to use it, and tell the user plainly when a task needs it.".to_owned()
     };
     let mut s = TOOLS.replace("{missing}", &missing);
     if shelf.computer { s += "\nYour computer is a remote Linux sandbox: load the computer namespace, then run commands with computer_exec and move files with computer_read_file and computer_write_file. Each conversation has its own working directory there; relative paths start from it. Command output is cut to its beginning and end when long.\n"; }

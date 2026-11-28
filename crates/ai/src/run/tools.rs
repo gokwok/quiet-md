@@ -4,6 +4,7 @@
 //! - `list_folder`：不给文件夹是空间总览（篇数、常用标签、顶层的文件夹和文档），给了列它下面的；
 //! - `search`：跨文档找篇（关键词可省，只按文件夹、标签、时间筛也行），给了 `doc` 在这篇里找块，带前后几块；
 //! - `read_document`：读一篇，正文用 `fdl_core::dialect` 读出、每块带短号，分页；`outline` 只给标题；`SPACE.md` 是空间说明全文（按 Markdown 读成块，也带短号）；
+//! - `margin-docs/`：Margin 的内置说明（`docs`），`list_folder` 列、`read_document` 读，只读；
 //! - `list_tasks`：待办和行内提醒；`backlinks`：哪些文档 @ 了这篇；`list_trash`：最近删除；
 //! - `read_file`：读一份运行时文件（`FILES`：`SPACE.md` 和助手的几份，`crate::files`）的原文，改用写的 `edit_file`；
 //! - `memory_search`：在 `MEMORY.md` 和这个助手以前的对话（`Shelf::past`）里按关键词找，没有向量库：
@@ -44,7 +45,7 @@ pub fn defs() -> Value {
     let s = |d: &str| json!({ "type": "string", "description": d });
     let n = |d: &str| json!({ "type": "integer", "description": d });
     json!([
-        f("list_folder", "列出文件夹里的子文件夹和文档（每篇带标签和开头约 100 字）。不给 folder 是空间总览：篇数、常用标签、顶层的文件夹和文档。",
+        f("list_folder", "列出文件夹里的子文件夹和文档（每篇带标签和开头约 100 字）。不给 folder 是空间总览：篇数、常用标签、顶层的文件夹和文档。folder 写 margin-docs 列出 Margin 的内置说明（只读）。",
             json!({ "type": "object", "properties": {
                 "folder": s("文件夹的标识或名字；也可以是文档标识，列它下面的子文档。不给是整个空间"),
                 "depth": n("往下展开几层子文件夹，1–3，默认 1"),
@@ -62,9 +63,9 @@ pub fn defs() -> Value {
                 "sort": s("relevance（有关键词时默认）、modified（默认）、created 或 title"),
                 "limit": n("最多几条，默认 10，最多 30"),
                 "context": n("给了 doc 时命中块前后各带几块，默认 2") } })),
-        f("read_document", "读一篇文档：标题、文件夹、标签、修改时间和正文。正文每块前有块号 [b12]（引用、以后改文档都用它），表达不了的块是 <keep ref=\"b12\"/>。长文分页。id 写 SPACE.md 读空间说明的全文。",
+        f("read_document", "读一篇文档：标题、文件夹、标签、修改时间和正文。正文每块前有块号 [b12]（引用、以后改文档都用它），表达不了的块是 <keep ref=\"b12\"/>。长文分页。id 写 SPACE.md 读空间说明的全文；写 margin-docs/xxx.md 读一篇 Margin 的内置说明（只读）。",
             json!({ "type": "object", "properties": {
-                "id": s("文档标识，或 SPACE.md"),
+                "id": s("文档标识，或 SPACE.md，或 margin-docs/xxx.md"),
                 "from_block": s("从哪块开始：块号（b12）或第几块（0 起，上次结果末尾会说），默认从头"),
                 "limit": n("最多读几块（顶层的块），默认读到约 6000 字"),
                 "outline": json!({ "type": "boolean", "description": "只要标题结构（带块号）" }) }, "required": ["id"] })),
@@ -116,7 +117,7 @@ fn parse_time(s: &str, end: bool) -> Option<u64> {
 pub fn label(shelf: &Shelf, call: &Call) -> String {
     let a = args(call);
     match call.name.as_str() {
-        "list_folder" => match arg_str(&a, "folder") { f if f.is_empty() => "查看空间".into(), f => format!("查看「{}」", clip(&folder_name(shelf, &f), 20)) },
+        "list_folder" => match arg_str(&a, "folder") { f if f.is_empty() => "查看空间".into(), f if super::docs::is_doc(&f) => "查看内置说明".into(), f => format!("查看「{}」", clip(&folder_name(shelf, &f), 20)) },
         "search" => {
             let q = arg_str(&a, "query");
             match (arg_str(&a, "doc"), q.is_empty()) {
@@ -125,7 +126,7 @@ pub fn label(shelf: &Shelf, call: &Call) -> String {
                 _ => "筛选文档".into(),
             }
         }
-        "read_document" => match arg_str(&a, "id") { id if id.eq_ignore_ascii_case(SPACE_MD) => "读取 SPACE.md".into(), id => format!("读取《{}》", clip(&title_of(shelf, &id), 20)) },
+        "read_document" => match arg_str(&a, "id") { id if id.eq_ignore_ascii_case(SPACE_MD) => "读取 SPACE.md".into(), id if super::docs::is_doc(&id) => "读取内置说明".into(), id => format!("读取《{}》", clip(&title_of(shelf, &id), 20)) },
         "list_tasks" => "查看待办".into(),
         "backlinks" => format!("查看谁链接了《{}》", clip(&title_of(shelf, &arg_str(&a, "id")), 16)),
         "list_trash" => "查看最近删除".into(),
@@ -204,6 +205,7 @@ fn list_folder(shelf: &Shelf, a: &Value) -> Out {
     let depth = arg_num(a, "depth").unwrap_or(1).clamp(1, 3);
     let sort = arg_str(a, "sort");
     let from: usize = match arg_str(a, "cursor") { c if c.is_empty() => 0, c => c.parse().map_err(|_| format!("cursor「{c}」不对：用上次结果末尾给的 cursor，或者不带 cursor 从头列。"))? };
+    if super::docs::is_doc(&arg_str(a, "folder")) { return Ok(super::docs::list()); }
     let at = match arg_str(a, "folder") { f if f.is_empty() => None, f => Some(resolve(shelf, &f)?) };
     let mut out = String::new();
     match &at {
@@ -214,6 +216,7 @@ fn list_folder(shelf: &Shelf, a: &Value) -> Out {
             let mut tags: Vec<_> = tags.into_iter().collect();
             tags.sort_by_key(|(t, n)| (std::cmp::Reverse(*n), *t));
             if !tags.is_empty() { out += &format!("常用标签：{}\n", tags.iter().take(20).map(|(t, n)| format!("#{t}（{n}）")).collect::<Vec<_>>().join(" ")); }
+            out += &format!("另有 Margin 的内置说明 {}/（只读，{} 篇）：list_folder(\"{0}\") 列出来。\n", super::docs::DIR, super::docs::DOCS.len());
             if shelf.docs.is_empty() && shelf.folders.is_empty() { return Ok(out + "空间里还什么都没有。"); }
             out += "\n顶层：\n";
         }
@@ -357,6 +360,7 @@ fn holds(b: &Block, target: fdl_core::model::BlockId) -> bool { b.id == target |
 fn read_document(shelf: &Shelf, a: &Value) -> Out {
     let id = arg_str(a, "id");
     if id.is_empty() { return Err("没有给 id。".into()); }
+    if super::docs::is_doc(&id) { return super::docs::read(&id); }
     if id.eq_ignore_ascii_case(SPACE_MD) {
         let g = shelf.guide.trim();
         if g.is_empty() { return Ok("这个空间还没有 SPACE.md（空间说明）。".into()); }

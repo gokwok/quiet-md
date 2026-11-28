@@ -40,6 +40,8 @@ pub const DECLINED: &str = "用户没有同意，这一步没有做。不要再�
 /// 这一样要不要先问用户：要问就是确认卡上的那句话。
 pub fn confirm(shelf: &Shelf, call: &Call) -> Option<String> {
     let a = args(call);
+    // 碰到内置说明的直接说只读（`run`），不用问。
+    if super::docs::touches(&a) { return None; }
     match call.name.as_str() {
         "trash" => {
             let ids = list_arg(&a, "ids");
@@ -169,6 +171,7 @@ pub fn label(shelf: &Shelf, call: &Call) -> String {
 /// 执行一次写的调用，记进 `log`，返回给模型看的文字。
 pub fn run(shelf: &mut Shelf, host: &mut dyn Host, log: &mut Changes, call: &Call) -> String {
     let a = args(call);
+    if is_write(&call.name) && super::docs::touches(&a) { return format!("错误：{}", super::docs::READ_ONLY); }
     let out = match call.name.as_str() {
         "create_document" => create_document(shelf, host, log, &a),
         "insert_blocks" => insert_blocks(shelf, host, log, &a),

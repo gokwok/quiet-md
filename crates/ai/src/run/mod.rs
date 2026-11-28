@@ -20,6 +20,7 @@ pub mod changes;
 pub mod chat;
 pub mod compact;
 pub mod deferred;
+pub mod docs;
 pub mod prompt;
 pub mod tavern;
 pub mod tools;

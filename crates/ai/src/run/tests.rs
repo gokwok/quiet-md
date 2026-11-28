@@ -394,7 +394,7 @@ fn system_prompt_layers_in_order() {
     assert!(prompt::system(&Shelf { computer: true, ..s.clone() }).starts_with(base.trim_end()), "基础提示词在最前面、原文完整");
     let without: String = base.lines().filter(|l| !l.starts_with(prompt::COMPUTER_LINE)).map(|l| format!("{l}\n")).collect();
     assert!(sys.starts_with(without.trim_end()) && base.contains(prompt::COMPUTER_LINE) && !sys.contains(prompt::COMPUTER_LINE));
-    assert!(sys.contains("(such as your computer or margin-docs/) is not available yet") && !sys.contains("- computer [deferred"));
+    assert!(sys.contains("(such as your computer) is not available yet") && !sys.contains("- computer [deferred"));
     assert!(prompt::BASE.contains("{{model}}") && prompt::BASE.starts_with("## Who You Are") && prompt::BASE.trim_end().ends_with("Do not emit any commentary text."));
     let at = |needle: &str| sys.find(needle).unwrap_or_else(|| panic!("没有「{needle}」"));
     let order = [at("## Commentary"), at("## Tools in This Conversation"), at("## Your Runtime Files"), at("Your name is 小书童."), at("### SOUL.md\n说话像老派"), at("### IDENTITY.md\n(empty)"), at("### USER.md\n我叫小周。"), at("### MEMORY.md\n(empty)"), at("### SPACE.md\nWhat the user wrote"), at("## Right Now"), at("《周报》(id: a). It begins")];
@@ -550,4 +550,25 @@ fn read_conversation_pages_back() {
     assert_eq!(tool(&shelf(), "read_conversation", "{}"), "这段对话之前还没有别的话。");
     assert_eq!(tools::label(&s, &call("r", "read_conversation", "{}")), "翻看前面的对话");
     assert_eq!(deferred::namespace_of("read_conversation"), "memory");
+}
+
+/// 内置说明：空间总览里提一句，list_folder 列全，每篇都能读（.md 可省，不分大小写），没有的说有哪几篇。
+#[test]
+fn margin_docs_list_and_read() {
+    let s = shelf();
+    assert!(tool(&s, "list_folder", "{}").contains("list_folder(\"margin-docs\")"));
+    let list = tool(&s, "list_folder", r#"{"folder":"margin-docs"}"#);
+    for (name, text) in docs::DOCS {
+        assert!(text.starts_with("# ") && list.contains(&format!("id: margin-docs/{name}")), "{name}");
+        assert!(tool(&s, "read_document", &format!(r#"{{"id":"margin-docs/{name}"}}"#)).ends_with(text.trim()), "{name}");
+    }
+    assert_eq!(tool(&s, "read_document", r#"{"id":"Margin-Docs/Assistants"}"#), tool(&s, "read_document", r#"{"id":"margin-docs/assistants.md"}"#));
+    assert_eq!(tool(&s, "read_document", r#"{"id":"margin-docs/"}"#), list);
+    assert!(tool(&s, "read_document", r#"{"id":"margin-docs/nope.md"}"#).contains("没有「nope.md」"));
+    assert_eq!(tools::label(&s, &call("r", "read_document", r#"{"id":"margin-docs/memory.md"}"#)), "读取内置说明");
+    assert_eq!(tools::label(&s, &call("r", "list_folder", r#"{"folder":"margin-docs"}"#)), "查看内置说明");
+    // 提示词里不再说 margin-docs/ 用不了；配了电脑时整句「暂不可用」都没有。
+    let sys = prompt::system(&s);
+    assert!(sys.contains("(such as your computer) is not available yet") && !sys.contains("margin-docs/) is not"));
+    assert!(!prompt::system(&Shelf { computer: true, ..shelf() }).contains("is not available yet"));
 }
