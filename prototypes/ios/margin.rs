@@ -281,9 +281,22 @@ fn attach(r: Resource, cx: &mut Context<Workspace>) {
     cx.notify();
 }
 
+/// 设备的时区：IANA 名字（`TimeZone.current.identifier`）和现在离 UTC 几秒。拿不到时名字空着、偏移照应用自己的。
+fn zone() -> (String, i64) {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    unsafe {
+        let tz: *mut AnyObject = msg_send![class!(NSTimeZone), localTimeZone];
+        if tz.is_null() { return (String::new(), fdl_core::time::local_offset()); }
+        let off: isize = msg_send![tz, secondsFromGMT];
+        let name: *mut AnyObject = msg_send![tz, name];
+        let utf8: *const std::ffi::c_char = if name.is_null() { std::ptr::null() } else { msg_send![name, UTF8String] };
+        (if utf8.is_null() { String::new() } else { std::ffi::CStr::from_ptr(utf8).to_string_lossy().into_owned() }, off as i64)
+    }
+}
+
 /// 素材快照：文档库里每篇的标题、所在、标签、链接和正文（纯文字），文件夹，最近删除，读正文的办法（后台线程上只读地读文件，
 /// 编辑器里开着的那篇用编辑器里的），空间的 `SPACE.md`，助手，附带的资源（文档是 Markdown）。
-fn shelf(w: &Workspace, resources: &[Resource], a: &Assistant, permission: Permission, cx: &App) -> Shelf {
+fn shelf(w: &Workspace, resources: &[Resource], a: &Assistant, permission: Permission, at: u64, cx: &App) -> Shelf {
     let (docs, dirs, trash) = host::catalog(w);
     let reader = w.store.reader();
     let library = run::Library::new(move |id| reader.load(id).ok());
@@ -304,9 +317,10 @@ fn shelf(w: &Workspace, resources: &[Resource], a: &Assistant, permission: Permi
     }).collect();
     let space = fdl_core::spaces::current().and_then(|s| s.name.clone()).unwrap_or_default();
     let guide = fdl_ai::space_md::read(&Store::root_dir()).unwrap_or_default();
+    let (zone, offset) = zone();
     Shelf {
         space, guide, assistant: Identity { name: a.name.clone(), description: a.description.clone() }, docs, folders: dirs, trash, library,
-        attached, permission, now: Some(fdl_core::time::civil(fdl_core::time::now())), ..Default::default()
+        attached, permission, now: at, zone, offset, ..Default::default()
     }
 }
 
@@ -347,11 +361,13 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     let Some((c, resources, space)) = PAGE.with(|p| p.borrow().as_ref().map(|p| (p.chat.clone(), p.resources.clone(), p.space.clone()))) else { return };
     let a = who(&c, space.as_deref());
     let Some((base, key, model, effort)) = assistant::text::for_model(a.model.as_ref()) else { return toast(tr("先在 设置 › 模型 里选择模型", "Choose a model in Settings › Models first").into()) };
-    let mut shelf = shelf(w, &resources, &a, c.permission, cx);
+    // 这句话的时间：快照和记进对话的是同一刻，下次当历史发出去时标签一字不差。
+    let at = now();
+    let mut shelf = shelf(w, &resources, &a, c.permission, at, cx);
     shelf.model = assistant::text::display(a.model.as_ref(), &model);
     let mut history = c.history();
     // 开场白这次才记进对话：第一次请求里也要有它。
-    if c.items.is_empty() && !a.greeting.trim().is_empty() { history.insert(0, run::Turn { role: Role::Assistant, text: a.greeting.trim().to_owned() }); }
+    if c.items.is_empty() && !a.greeting.trim().is_empty() { history.insert(0, run::Turn { role: Role::Assistant, text: a.greeting.trim().to_owned(), at: c.created }); }
     let seed = fdl_core::time::now_ms();
     let core: Box<dyn Core> = match core_of(&c, &a) {
         Kind::Agent => Box::new(run::agent::Agent::new(a.core.rounds())),
@@ -373,7 +389,7 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
             p.chat.assistant = Some(a.id.clone());
             if p.chat.items.is_empty() && !a.greeting.trim().is_empty() { p.chat.items.push(Item { role: Role::Assistant, text: a.greeting.trim().to_owned(), at: p.chat.created, ..Default::default() }); }
         }
-        p.chat.items.push(Item { role: Role::User, text: input, resources, at: now(), ..Default::default() });
+        p.chat.items.push(Item { role: Role::User, text: input, resources, at, ..Default::default() });
         p.live = Some(Live { turn, call: call.abort_handle(), _ticket: ticket, steps: vec![], blocks: vec![], stored: String::new(), model, changes: Changes::default(), images: vec![] });
         let _ = chat::save(&dir(), &p.chat);
     });

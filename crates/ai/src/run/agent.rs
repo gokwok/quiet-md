@@ -37,11 +37,13 @@ pub(super) fn title(t: &str) -> &str { if t.trim().is_empty() { "无标题" } el
 impl Core for Agent {
     fn begin(&mut self, input: &str, history: &[Turn], shelf: &Shelf) -> Act {
         self.messages = vec![json!({ "role": "system", "content": prompt::system(shelf) })];
+        // 用户的每句话前面标上当时的时间（历史里的用各自的），系统提示词里就不用放「现在」。
+        let tagged = |text: &str, at: u64| match shelf.stamp(at) { t if t.is_empty() => text.to_owned(), t => format!("{t} {text}") };
         for t in history {
-            let role = match t.role { Role::User => "user", Role::Assistant => "assistant", Role::System => "system" };
-            self.messages.push(json!({ "role": role, "content": t.text }));
+            let (role, content) = match t.role { Role::User => ("user", tagged(&t.text, t.at)), Role::Assistant => ("assistant", t.text.clone()), Role::System => ("system", t.text.clone()) };
+            self.messages.push(json!({ "role": role, "content": content }));
         }
-        self.messages.push(json!({ "role": "user", "content": input }));
+        self.messages.push(json!({ "role": "user", "content": tagged(input, shelf.now) }));
         self.rounds = 0;
         self.write = shelf.permission == Permission::Write;
         Act::Ask(self.body())

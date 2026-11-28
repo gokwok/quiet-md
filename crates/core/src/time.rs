@@ -7,9 +7,11 @@ pub fn now() -> u64 {
 }
 
 /// Local (fixed +08:00 fallback when TZ unknown) civil time from a unix timestamp.
-pub fn civil(secs: u64) -> (i64, u32, u32, u32, u32) {
-    let off = local_offset();
-    let t = secs as i64 + off;
+pub fn civil(secs: u64) -> (i64, u32, u32, u32, u32) { civil_at(secs as i64, local_offset()) }
+
+/// Civil time of a unix timestamp at a given UTC offset (seconds east).
+pub fn civil_at(secs: i64, offset: i64) -> (i64, u32, u32, u32, u32) {
+    let t = secs + offset;
     let days = t.div_euclid(86_400);
     let rem = t.rem_euclid(86_400);
     // Howard Hinnant's days-from-civil inverse.

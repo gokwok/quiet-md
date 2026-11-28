@@ -4,6 +4,8 @@
 //! 3. 用户能改的：助手的名字和设定、空间的 `SPACE.md`（太长只放开头，全文用 `read_document("SPACE.md")`）；
 //! 4. 现场：空间概况（篇数和最近改过的几篇，带标识）、这句话附带的资源（只给个开头，要更多自己去读）。
 //!
+//! 不放时间：用户的每句话自己带时间标签（`Shelf::stamp`，Agent 拼消息时加）。
+//!
 //! 占位符只在基础提示词里换：设定、`SPACE.md`、文档里写的 `{{…}}` 原样留着。基础提示词以外的几层也用英文，文档标题照样写成《》。
 use super::{Attached, Permission, Shelf, clip};
 
@@ -60,7 +62,6 @@ fn title(t: &str) -> &str { if t.trim().is_empty() { "Untitled" } else { t.trim(
 /// 第 4 层：现场。
 pub fn context(shelf: &Shelf) -> String {
     let mut s = String::from("## Right Now\n");
-    if let Some((y, m, d, h, min)) = shelf.now { s += &format!("It is now {y}-{m:02}-{d:02} {h:02}:{min:02}.\n"); }
     let space = if shelf.space.trim().is_empty() { "The space".to_owned() } else { format!("The space \"{}\"", shelf.space.trim()) };
     let n = shelf.docs.len();
     s += &format!("{space} has {n} document{}", if n == 1 { "" } else { "s" });

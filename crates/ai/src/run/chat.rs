@@ -88,7 +88,7 @@ impl Chat {
 
     /// 下一次 run 的「之前的对话」：出错、空着的不算；停下的照样算（说到哪儿算哪儿）。
     pub fn history(&self) -> Vec<Turn> {
-        self.items.iter().filter(|i| i.failed.is_none() && !i.text.trim().is_empty()).map(|i| Turn { role: i.role, text: i.text.clone() }).collect()
+        self.items.iter().filter(|i| i.failed.is_none() && !i.text.trim().is_empty()).map(|i| Turn { role: i.role, text: i.text.clone(), at: i.at }).collect()
     }
 
     pub fn to_json(&self) -> Value {

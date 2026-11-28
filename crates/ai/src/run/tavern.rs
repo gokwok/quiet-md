@@ -64,7 +64,7 @@ impl Core for Tavern {
         if !m.is_empty() { turns.push(assemble::Turn { role: Role::System, text: m }); }
         let a = assemble::assemble(&Request {
             preset: &self.preset, char: self.char.clone(), persona: self.persona.clone(), history: turns, input: input.to_owned(),
-            model: self.model.clone(), model_context: None, extended_params: false, prefill: false, now: shelf.now, seed: self.seed,
+            model: self.model.clone(), model_context: None, extended_params: false, prefill: false, now: (shelf.now > 0).then(|| shelf.civil(shelf.now)), seed: self.seed,
         });
         let mut body = json!({ "messages": a.messages.iter().map(|m| m.to_json()).collect::<Vec<_>>() });
         for (k, v) in a.params.body(false) { body[k] = v; }

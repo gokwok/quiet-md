@@ -9,6 +9,9 @@ use super::*;
 
 fn at(y: i64, m: u32, d: u32) -> u64 { fdl_core::time::local_to_unix(y, m, d, 10, 0) as u64 }
 
+/// 台北时间的一刻（unix 秒）。
+fn taipei(y: i64, m: u32, d: u32, h: u32, mi: u32) -> u64 { (fdl_core::time::days_from_civil(y, m, d) * 86_400 + (h * 3600 + mi * 60) as i64 - 8 * 3600) as u64 }
+
 /// 一篇：快照里的那条和它的块（正文用 Markdown 写）。
 fn mk(id: &str, title: &str, md: &str, parent: Option<&str>, tags: &[&str], modified: u64) -> (Doc, Document) {
     let doc = fdl_core::markdown::parse_file(md, title, None);
@@ -33,7 +36,7 @@ fn shelf() -> Shelf {
         folders: vec![Folder { id: "f1".into(), name: "工作".into(), parent: None }, Folder { id: "f2".into(), name: "周报".into(), parent: Some("f1".into()) }],
         trash: vec![Trashed { id: "t".into(), title: "旧草稿".into(), deleted: at(2026, 11, 20), folder: false }],
         library: Library::new(move |id| docs.get(id).cloned()),
-        now: Some((2026, 11, 27, 9, 30)),
+        now: taipei(2026, 11, 27, 9, 30), zone: "Asia/Taipei".into(), offset: 8 * 3600,
         ..Default::default()
     }
 }
@@ -366,4 +369,29 @@ fn system_prompt_layers_in_order() {
     // 没设定、没选模型：只有名字，模型有个说法。
     let plain = prompt::system(&Shelf { assistant: Default::default(), ..shelf() });
     assert!(plain.contains("Your name is Margin.") && plain.contains("running on an AI model") && !plain.contains("## SPACE.md"));
+}
+
+/// 用户的每句话（历史里的和这次的）前面带时间标签，星期几对；助手的话不带，系统提示词里没有时间。
+#[test]
+fn user_messages_carry_time_tags() {
+    let s = shelf();
+    let history = vec![
+        Turn { role: Role::Assistant, text: "你好".into(), at: taipei(2026, 11, 20, 8, 0) },
+        Turn { role: Role::User, text: "周报写了吗".into(), at: taipei(2026, 11, 22, 23, 59) },
+        Turn { role: Role::Assistant, text: "还没".into(), at: taipei(2026, 11, 23, 0, 1) },
+        Turn { role: Role::User, text: "旧的".into(), at: 0 },
+    ];
+    let Act::Ask(body) = agent::Agent::new(4).begin("那现在呢", &history, &s) else { panic!() };
+    let msgs: Vec<&str> = body["messages"].as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap()).collect();
+    assert_eq!(msgs[1..], ["你好", "[Sun 2026-11-22 23:59 Asia/Taipei] 周报写了吗", "还没", "旧的", "[Fri 2026-11-27 09:30 Asia/Taipei] 那现在呢"]);
+    assert!(!msgs[0].contains("2026-11-27") && !msgs[0].contains("09:30") && !msgs[0].contains("It is now"));
+    // 同一段对话、换个时间再问：系统提示词一字不差（前缀能吃缓存）。
+    let Act::Ask(later) = agent::Agent::new(4).begin("再问", &history, &Shelf { now: taipei(2026, 11, 28, 21, 24), ..shelf() }) else { panic!() };
+    assert_eq!(later["messages"][0], body["messages"][0]);
+    assert!(later["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().starts_with("[Sat 2026-11-28 21:24 Asia/Taipei] "));
+    // 没有时区名写偏移；跨日、负偏移都照偏移算。
+    let ny = Shelf { zone: String::new(), offset: -5 * 3600, ..shelf() };
+    assert_eq!(ny.stamp(taipei(2026, 11, 28, 9, 0)), "[Fri 2026-11-27 20:00 UTC-05:00]");
+    assert_eq!(Shelf { zone: String::new(), offset: 5 * 3600 + 1800, ..shelf() }.stamp(taipei(2024, 2, 29, 4, 0)), "[Thu 2024-02-29 01:30 UTC+05:30]");
+    assert_eq!(s.stamp(0), "");
 }

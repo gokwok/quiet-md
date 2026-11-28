@@ -122,7 +122,11 @@ pub struct Shelf {
     pub model: String,
     /// 助手能不能改文档：可编辑时才有写的工具（`write`）。
     pub permission: Permission,
-    pub now: Option<(i64, u32, u32, u32, u32)>,
+    /// 现在（unix 秒，0 是不知道）和设备的时区：IANA 名字（`Asia/Taipei`，不知道是空的）、现在离 UTC 几秒。
+    /// 用户的每句话照它标上时间（`stamp`），系统提示词里不放时间，前缀才稳定。整段对话按现在的偏移算（夏令时前后的旧话会差一小时）。
+    pub now: u64,
+    pub zone: String,
+    pub offset: i64,
 }
 
 impl Shelf {
@@ -160,13 +164,26 @@ impl Shelf {
     }
     /// 附带的这篇（完整的 Markdown）。
     pub fn focus(&self, id: &str) -> Option<&Focus> { self.attached.iter().find_map(|a| match a { Attached::Doc(f) if f.id == id => Some(f), _ => None }) }
+    /// 某一刻在设备时区里的年、月、日、时、分。
+    pub fn civil(&self, at: u64) -> (i64, u32, u32, u32, u32) { fdl_core::time::civil_at(at as i64, self.offset) }
+    /// 用户一句话的时间标签：`[Sat 2026-11-28 21:24 Asia/Taipei]`（没有时区名写偏移，如 `UTC+08:00`）；不知道时间（0）是空的。
+    pub fn stamp(&self, at: u64) -> String {
+        if at == 0 { return String::new(); }
+        let (y, m, d, h, min) = self.civil(at);
+        let day = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][fdl_core::time::weekday(y, m, d) as usize];
+        let zone = if self.zone.trim().is_empty() {
+            let o = self.offset.abs() / 60;
+            format!("UTC{}{:02}:{:02}", if self.offset < 0 { '-' } else { '+' }, o / 60, o % 60)
+        } else { self.zone.trim().to_owned() };
+        format!("[{day} {y}-{m:02}-{d:02} {h:02}:{min:02} {zone}]")
+    }
     /// 助手的名字，没起名是「Margin」。
     pub fn name(&self) -> &str { if self.assistant.name.trim().is_empty() { "Margin" } else { self.assistant.name.trim() } }
 }
 
-/// 之前的对话（按顺序，不含这次的话）。
+/// 之前的对话（按顺序，不含这次的话）。`at`：说的时候（unix 秒，0 是不知道），Agent 给用户的话标时间用。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Turn { pub role: Role, pub text: String }
+pub struct Turn { pub role: Role, pub text: String, pub at: u64 }
 
 /// 模型要调的一个工具：`args` 是它给的 JSON 原文。
 #[derive(Clone, Debug, PartialEq, Eq)]
