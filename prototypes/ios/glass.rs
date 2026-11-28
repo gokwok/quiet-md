@@ -374,6 +374,8 @@ fn place(key: &'static str, look: Look, window: &Window) {
         if let Some((name, size, color)) = look.icon {
             if old.as_ref().and_then(|o| o.icon).map(|i| (i.0, i.1)) != Some((name, size)) {
                 let _: () = msg_send![pane.image, setImage: icon_image(&if look.stacked { format!("editor-icons/{name}") } else { name.to_string() }, size)];
+                // SF Symbols 不是正方形（相机是横的）：照原样居中（4 = UIViewContentModeCenter），不拉进方框，免得压扁；SVG 图标本来就画成方的。
+                let _: () = msg_send![pane.image, setContentMode: if name.starts_with("sf:") { 4isize } else { 0isize }];
             }
             let _: () = msg_send![pane.image, setTintColor: ui_color(color)];
             let s = f64::from(size);
