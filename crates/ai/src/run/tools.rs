@@ -5,7 +5,9 @@
 //! - `search`：跨文档找篇（关键词可省，只按文件夹、标签、时间筛也行），给了 `doc` 在这篇里找块，带前后几块；
 //! - `read_document`：读一篇，正文用 `fdl_core::dialect` 读出、每块带短号，分页；`outline` 只给标题；`SPACE.md` 是空间说明全文（按 Markdown 读成块，也带短号）；
 //! - `list_tasks`：待办和行内提醒；`backlinks`：哪些文档 @ 了这篇；`list_trash`：最近删除；
-//! - `read_file`：读一份运行时文件（`FILES`：`SPACE.md` 和助手的几份，`crate::files`）的原文，改用写的 `edit_file`。
+//! - `read_file`：读一份运行时文件（`FILES`：`SPACE.md` 和助手的几份，`crate::files`）的原文，改用写的 `edit_file`；
+//! - `memory_search`：在 `MEMORY.md` 和这个助手以前的对话（`Shelf::past`）里按关键词找，没有向量库：
+//!   关键词按空白拆开（中文不拆），命中的越多越靠前，一样多的新的在前。
 //!
 //! 块短号一次 run 里共用一份（`Shelf::refs`），哪个工具报的都一样。结果是给模型看的纯文字，太长就分页或截；
 //! 出错也是一句话，说清楚怎么改。界面上每次调用显示成一步（`label`）。
@@ -23,7 +25,7 @@ pub const PAGE: usize = 6000;
 /// 空间说明的特殊标识。
 pub const SPACE_MD: &str = "SPACE.md";
 /// 运行时文件：`read_file`、`edit_file` 认得的（不分大小写）。
-pub const FILES: [&str; 4] = [SPACE_MD, crate::files::SOUL, crate::files::IDENTITY, crate::files::USER];
+pub const FILES: [&str; 5] = [SPACE_MD, crate::files::SOUL, crate::files::IDENTITY, crate::files::USER, crate::files::MEMORY];
 /// `read_file` 一次最多读几个字。
 pub const FILE_PAGE: usize = 20_000;
 
@@ -74,8 +76,12 @@ pub fn defs() -> Value {
             json!({ "type": "object", "properties": { "id": s("文档标识") }, "required": ["id"] })),
         f("list_trash", "最近删除里有什么（删了 30 天内的）。",
             json!({ "type": "object", "properties": { "limit": n("最多几项，默认 20") } })),
-        f("read_file", "读一份运行时文件的原文：SPACE.md、SOUL.md、IDENTITY.md 或 USER.md。系统提示词里那份可能是旧的或只有开头，要最新、要全文就读它。",
+        f("read_file", "读一份运行时文件的原文：SPACE.md、SOUL.md、IDENTITY.md、USER.md 或 MEMORY.md。系统提示词里那份可能是旧的或只有开头，要最新、要全文就读它。",
             json!({ "type": "object", "properties": { "file": s("文件名，如 SOUL.md") }, "required": ["file"] })),
+        f("memory_search", "在记忆里找：MEMORY.md 的每一行，和你以前跟用户的对话。用户提到以前说过、定过的事，或者拿不准用户的偏好时用。",
+            json!({ "type": "object", "properties": {
+                "query": s("关键词，几个用空格隔开"),
+                "limit": n("最多几条，默认 10，最多 30") }, "required": ["query"] })),
     ])
 }
 
@@ -119,6 +125,7 @@ pub fn label(shelf: &Shelf, call: &Call) -> String {
         "backlinks" => format!("查看谁链接了《{}》", clip(&title_of(shelf, &arg_str(&a, "id")), 16)),
         "list_trash" => "查看最近删除".into(),
         "read_file" => format!("读取 {}", file_arg(&a).unwrap_or("文件")),
+        "memory_search" => format!("回想「{}」", clip(&arg_str(&a, "query"), 20)),
         other if super::write::is_write(other) => super::write::label(shelf, call),
         other => other.to_owned(),
     }
@@ -135,9 +142,10 @@ pub fn run(shelf: &Shelf, call: &Call) -> String {
         "backlinks" => backlinks(shelf, &a),
         "list_trash" => list_trash(shelf, &a),
         "read_file" => read_file(shelf, &a),
+        "memory_search" => memory_search(shelf, &a),
         // 写的由宿主在主线程上做（`write::run`），走到这里是宿主漏了。
         other if super::write::is_write(other) => Err(format!("{other} 这次没能执行。")),
-        other => Err(format!("没有叫 {other} 的工具。能用的是 list_folder、search、read_document、list_tasks、backlinks、list_trash、read_file，还有写的 {}。", super::write::NAMES.join("、"))),
+        other => Err(format!("没有叫 {other} 的工具。能用的是 list_folder、search、read_document、list_tasks、backlinks、list_trash、read_file、memory_search，还有写的 {}。", super::write::NAMES.join("、"))),
     };
     out.unwrap_or_else(|e| format!("错误：{e}"))
 }
@@ -457,4 +465,49 @@ fn read_file(shelf: &Shelf, a: &Value) -> Result<String, String> {
     let n = t.chars().count();
     let more = if n > FILE_PAGE { format!("\n\n（只读了前 {FILE_PAGE} 字，后面还有。）") } else { String::new() };
     Ok(format!("{f}（{n} 字）：\n\n{}{more}", clip(t, FILE_PAGE)))
+}
+
+/// 一句话里命中了几个关键词（不分大小写）。
+fn hits(text: &str, terms: &[String]) -> usize { let t = text.to_lowercase(); terms.iter().filter(|k| t.contains(k.as_str())).count() }
+
+/// 命中处前后一截（按字数）。
+fn around(text: &str, terms: &[String], n: usize) -> String {
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let low = one.to_lowercase();
+    let at = terms.iter().filter_map(|k| low.find(k.as_str())).min().unwrap_or(0);
+    let start = low[..at].chars().count().saturating_sub(n / 3);
+    let s: String = one.chars().skip(start).collect();
+    format!("{}{}", if start > 0 { "…" } else { "" }, clip(&s, n))
+}
+
+fn memory_search(shelf: &Shelf, a: &Value) -> Result<String, String> {
+    let q = arg_str(a, "query");
+    let terms: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    if terms.is_empty() { return Err("没有给 query（关键词）。".into()); }
+    let limit = arg_num(a, "limit").unwrap_or(10).clamp(1, ITEMS);
+    // （命中数，越新越大的序号，那一行）
+    let mut found: Vec<(usize, usize, String)> = vec![];
+    let memory: Vec<&str> = shelf.files.memory.lines().collect();
+    for (i, line) in memory.iter().enumerate() {
+        let n = hits(line, &terms);
+        if n > 0 { found.push((n, usize::MAX - memory.len() + i, format!("- MEMORY.md 第 {} 行：{}", i + 1, clip(line.trim(), 300)))); }
+    }
+    let mut order = usize::MAX - memory.len();
+    for p in &shelf.past {
+        for t in &p.turns {
+            order = order.saturating_sub(1);
+            let n = hits(&t.text, &terms);
+            if n == 0 { continue; }
+            let who = if t.role == super::Role::User { "用户" } else { "你" };
+            let when = match shelf.stamp(t.at) { s if s.is_empty() => String::new(), s => format!(" {s}") };
+            found.push((n, order, format!("- 对话《{}》{when} {who}：{}", title(&p.title), around(&t.text, &terms, 200))));
+        }
+    }
+    if found.is_empty() { return Ok(format!("记忆里没有找到「{q}」。")); }
+    found.sort_by_key(|x| std::cmp::Reverse((x.0, x.1)));
+    let total = found.len();
+    let mut s = format!("找到 {total} 处「{q}」：\n");
+    for (_, _, line) in found.into_iter().take(limit) { s += &line; s.push('\n'); }
+    if total > limit { s += &format!("（只列了前 {limit} 处，换个更具体的关键词再找。）\n"); }
+    Ok(s)
 }

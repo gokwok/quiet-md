@@ -136,7 +136,7 @@ pub fn defs() -> Value {
                 "ratio": s("画幅：1:1（默认）、2:3（竖）或 3:2（横）"),
                 "doc": s("插进哪篇文档（标识），不给就画在对话里"),
                 "position": s("before、after（都要给 block）、start 或 end（默认）"), "block": s("插在哪块前后：块号，如 b12") }, "required": ["prompt"] })),
-        f("edit_file", "改一份运行时文件（SPACE.md、SOUL.md、IDENTITY.md 或 USER.md），按纯文字改。content、edits、append 三样给一样：content 整份换成它，edits 换字（old 在文件里只能出现一次，多次时给 all=true 或写长一点），append 接在末尾另起一行。",
+        f("edit_file", "改一份运行时文件（SPACE.md、SOUL.md、IDENTITY.md、USER.md 或 MEMORY.md），按纯文字改。记住一件事就往 MEMORY.md 里 append 一行；过时的用 edits 改掉。content、edits、append 三样给一样：content 整份换成它，edits 换字（old 在文件里只能出现一次，多次时给 all=true 或写长一点），append 接在末尾另起一行。",
             json!({ "type": "object", "properties": {
                 "file": s("文件名，如 USER.md"),
                 "content": s("整份换成的内容"),

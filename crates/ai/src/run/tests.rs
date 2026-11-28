@@ -73,7 +73,7 @@ fn agent_loops_through_tools() {
     assert_eq!(text, "本周完成了**导出**。");
     assert_eq!(used, ["搜索「导出」", "读取《周报》"]);
     assert_eq!(asks.len(), 3);
-    assert!(asks.iter().all(|a| a["tools"].as_array().is_some_and(|t| t.len() == 18)));
+    assert!(asks.iter().all(|a| a["tools"].as_array().is_some_and(|t| t.len() == 19)));
     // 最后一份请求里：系统、用户、助手调用、工具结果、助手调用、工具结果。
     let msgs = asks[2]["messages"].as_array().unwrap();
     let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
@@ -292,6 +292,23 @@ fn read_document_pages_outlines_and_space_md() {
     assert!(tool(&s, "read_file", r#"{"file":"notes.md"}"#).starts_with("错误：没有运行时文件「notes.md」"));
 }
 
+/// 回想：在 MEMORY.md 和以前的对话里按关键词找，命中多的在前，带时间和是谁说的。
+#[test]
+fn memory_search_finds_memory_and_old_chats() {
+    let mut s = shelf();
+    s.files.memory = "- 用户叫小周，在杭州工作\n- 周报每周五交".into();
+    s.past = vec![Past { id: "c1".into(), title: "旅行".into(), turns: vec![
+        Turn { role: Role::User, text: "下个月想去京都看红叶".into(), at: 1_764_300_000 },
+        Turn { role: Role::Assistant, text: "京都的红叶十一月中最好。".into(), at: 1_764_300_060 },
+    ] }];
+    let r = tool(&s, "memory_search", r#"{"query":"京都 红叶"}"#);
+    assert!(r.starts_with("找到 2 处") && r.contains("对话《旅行》") && r.contains("用户：下个月想去京都") && r.contains("你：京都的红叶"), "{r}");
+    let r = tool(&s, "memory_search", r#"{"query":"周报"}"#);
+    assert!(r.contains("MEMORY.md 第 2 行：- 周报每周五交") && !r.contains("旅行"), "{r}");
+    assert_eq!(tool(&s, "memory_search", r#"{"query":"巴黎"}"#), "记忆里没有找到「巴黎」。");
+    assert!(tool(&s, "memory_search", "{}").starts_with("错误"));
+}
+
 #[test]
 fn tasks_backlinks_and_trash() {
     let s = shelf();
@@ -375,7 +392,7 @@ fn system_prompt_layers_in_order() {
     assert!(sys.starts_with(base.trim_end()), "基础提示词在最前面、原文完整");
     assert!(prompt::BASE.contains("{{model}}") && prompt::BASE.starts_with("## Who You Are") && prompt::BASE.trim_end().ends_with("Do not emit any commentary text."));
     let at = |needle: &str| sys.find(needle).unwrap_or_else(|| panic!("没有「{needle}」"));
-    let order = [at("## Commentary"), at("## Tools in This Conversation"), at("## Your Runtime Files"), at("Your name is 小书童."), at("### SOUL.md\n说话像老派"), at("### IDENTITY.md\n(empty)"), at("### USER.md\n我叫小周。"), at("### SPACE.md\nWhat the user wrote"), at("## Right Now"), at("《周报》(id: a). It begins")];
+    let order = [at("## Commentary"), at("## Tools in This Conversation"), at("## Your Runtime Files"), at("Your name is 小书童."), at("### SOUL.md\n说话像老派"), at("### IDENTITY.md\n(empty)"), at("### USER.md\n我叫小周。"), at("### MEMORY.md\n(empty)"), at("### SPACE.md\nWhat the user wrote"), at("## Right Now"), at("《周报》(id: a). It begins")];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
     assert!(sys.contains("{{model}} 原样"));
     // 没设定、没选模型：只有名字，模型有个说法。

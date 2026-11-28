@@ -113,6 +113,8 @@ pub struct Shelf {
     pub who: String,
     /// 助手的运行时文件（`USER.md`、`SOUL.md`、`IDENTITY.md`、`MEMORY.md`），run 开始时读的；助手改了跟着换。
     pub files: crate::files::Files,
+    /// 这个助手在这个空间里以前的对话（不含这一段），最近的在前；`memory_search` 在里面找。
+    pub past: Vec<Past>,
     pub docs: Vec<Doc>,
     pub folders: Vec<Folder>,
     /// 最近删除，新删的在前。
@@ -183,6 +185,10 @@ impl Shelf {
     /// 助手的名字，没起名是「Margin」。
     pub fn name(&self) -> &str { if self.assistant.name.trim().is_empty() { "Margin" } else { self.assistant.name.trim() } }
 }
+
+/// 以前的一段对话：标识、标题和说过的话（照顺序）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Past { pub id: String, pub title: String, pub turns: Vec<Turn> }
 
 /// 之前的对话（按顺序，不含这次的话）。`at`：说的时候（unix 秒，0 是不知道），Agent 给用户的话标时间用。
 #[derive(Clone, Debug, PartialEq, Eq)]

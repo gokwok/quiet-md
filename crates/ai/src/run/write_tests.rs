@@ -139,10 +139,10 @@ fn unique(doc: &Document) {
 fn write_tools_always_offered() {
     let mut lib = Lib::new();
     let shelf = lib.shelf();
-    // 没有只读：读的七样加写的十一样，提示里说了能改、危险的几样会先问。
+    // 没有只读：读的八样加写的十一样，提示里说了能改、危险的几样会先问。
     let Act::Ask(body) = agent::Agent::new(4).begin("改一下", &[], &shelf) else { panic!() };
     let names: Vec<&str> = body["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 18);
+    assert_eq!(names.len(), 19);
     assert!(write::NAMES.iter().all(|n| names.contains(n)));
     let sys = body["messages"][0]["content"].as_str().unwrap();
     assert!(sys.contains("You can also change the space") && sys.contains("confirmation card") && !sys.contains("read-only"));
@@ -664,4 +664,21 @@ fn edit_runtime_files() {
     assert_eq!(back.edited(&mut lib), ["SOUL.md"]);
     assert!(back.undo(&mut lib).is_empty());
     assert_eq!((lib.file("muse", "USER.md"), lib.file("muse", "SOUL.md"), lib.guide.as_str()), (String::new(), String::new(), ""));
+}
+
+/// 记下的事（往 MEMORY.md 接一行）下一段对话的系统提示词里就有；也能回滚掉。
+#[test]
+fn memory_saved_shows_up_next_time() {
+    let mut lib = Lib::new();
+    let mut shelf = lib.shelf();
+    shelf.who = "muse".into();
+    let mut log = Changes::default();
+    let call = Call { id: "c".into(), name: "edit_file".into(), args: r#"{"file":"MEMORY.md","append":"- 用户喜欢短句"}"#.into() };
+    assert!(write::run(&mut shelf, &mut lib, &mut log, &call).starts_with("已改好 MEMORY.md"));
+    // 下一段对话：宿主重新读文件。
+    let next = Shelf { files: crate::files::Files { memory: lib.file("muse", "MEMORY.md"), ..Default::default() }, ..lib.shelf() };
+    assert!(prompt::system(&next).contains("### MEMORY.md\n- 用户喜欢短句"));
+    assert!(tools::run(&next, &Call { id: "m".into(), name: "memory_search".into(), args: r#"{"query":"短句"}"#.into() }).contains("MEMORY.md 第 1 行"));
+    assert!(log.undo(&mut lib).is_empty());
+    assert!(lib.file("muse", "MEMORY.md").is_empty());
 }

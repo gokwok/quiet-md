@@ -323,6 +323,13 @@ fn shelf(w: &Workspace, resources: &[Resource], a: &Assistant, at: u64, cx: &App
     }
 }
 
+/// 这个助手在这个空间里以前的对话（不含 `now` 这一段），最近的 `PAST` 段，给 `memory_search` 找。没记助手的旧对话算内置的。
+fn past(assistant: &str, now: &str) -> Vec<run::Past> {
+    const PAST: usize = 100;
+    chat::list(&dir()).into_iter().filter(|c| c.id != now && c.assistant.as_deref().unwrap_or(fdl_ai::assistants::BUILTIN) == assistant).take(PAST)
+        .map(|c| run::Past { title: c.name(), turns: c.history(), id: c.id }).collect()
+}
+
 /// 文件夹里（含子文件夹、子文档）的文档，最近改过的在前。
 fn inside(w: &Workspace, folder: &str) -> Vec<String> {
     let parent: HashMap<&str, &str> = w.entries.iter().filter_map(|e| Some((e.id.as_str(), e.meta.parent.as_deref()?))).collect();
@@ -360,6 +367,7 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     let at = now();
     let mut shelf = shelf(w, &resources, &a, at, cx);
     shelf.model = assistant::text::display(a.model.as_ref(), &model);
+    shelf.past = past(&a.id, &c.id);
     let mut history = c.history();
     // 开场白这次才记进对话：第一次请求里也要有它。
     if c.items.is_empty() && !a.greeting.trim().is_empty() { history.insert(0, run::Turn { role: Role::Assistant, text: a.greeting.trim().to_owned(), at: c.created }); }

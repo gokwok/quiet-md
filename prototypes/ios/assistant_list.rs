@@ -25,6 +25,8 @@ const MODEL_PICK: &str = "marginai-model-pick";
 const NO_CHARACTER: &str = "marginai-character-none";
 const NO_VOICE: &str = "marginai-voice-none";
 const DELETE: &str = "marginai-delete";
+/// 清空这个助手的 `MEMORY.md`。
+const FORGET: &str = "marginai-forget";
 /// 菜单里一项一个助手、预设、人物或声线：`<前缀><标识>`。
 const PRESET: &str = "marginai-preset:";
 const CHARACTER: &str = "marginai-character:";
@@ -387,12 +389,14 @@ pub fn detail(cx: &mut Context<Workspace>) -> AnyElement {
     let looks = vec![general::choice("marginai-character-menu", tr("形象", "Look"), character, items), general::choice("marginai-voice-menu", tr("声线", "Voice"), voice, voices)];
 
     let mut files = vec![general::action("marginai-copy", tr("复制一份", "Duplicate"), false, duplicate, cx)];
+    if !file(&a.id, files::MEMORY).trim().is_empty() { files.push(delete_row("marginai-forget-menu", FORGET, tr("清空记忆", "Clear Memory"))); }
     if !a.is_builtin() { files.push(delete_row("marginai-delete-menu", DELETE, tr("删除助手", "Delete Assistant"))); }
     div().w_full().pt(px(12.)).pb(px(24.)).flex().flex_col().gap(px(32.))
         .child(hero)
         .child(general::card(basics))
         .child(file_text("marginai-soul-md", tr("设定", "Persona"), &a.id, files::SOUL, cx))
         .child(file_text("marginai-identity-md", tr("身份", "Identity"), &a.id, files::IDENTITY, cx))
+        .child(file_text("marginai-memory-md", tr("记忆", "Memory"), &a.id, files::MEMORY, cx))
         .child(long_text("marginai-greeting", tr("开场白", "Greeting"), a.greeting.clone(), |a, t| a.greeting = t, cx))
         .child(general::card(core))
         .child(general::card(looks))
@@ -417,6 +421,7 @@ pub fn menu_action(action: &str, w: &mut Workspace, cx: &mut Context<Workspace>)
             }
             NO_CHARACTER => change_one(|a| a.character = None),
             NO_VOICE => change_one(|a| a.voice = None),
+            FORGET => if let Err(e) = save_file(&editing(), files::MEMORY, String::new()) { toast(w, &crate::localized_format!("无法清空记忆：{}", "Could not clear the memory: {}", e), cx); },
             DELETE => {
                 let id = editing();
                 let photo = open_one().and_then(|a| a.avatar);

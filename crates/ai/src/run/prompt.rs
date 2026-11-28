@@ -1,7 +1,7 @@
 //! Agent 核心的系统提示词，几层的顺序固定（越稳定的越靠前，前缀才吃得到缓存）：
 //! 1. 基础提示词 `prompt/base.md`（英文，编进 App，用户看不到也改不了），填上 `{{name}}`（助手的名字）和 `{{model}}`（用户选的模型的显示名）；
 //! 2. 工具段：这次有哪些工具、怎么用；
-//! 3. 运行时文件：助手的名字，`SOUL.md`、`IDENTITY.md`、`USER.md`（`crate::files`）和空间的 `SPACE.md`；空的写 (empty)，
+//! 3. 运行时文件：助手的名字，`SOUL.md`、`IDENTITY.md`、`USER.md`、`MEMORY.md`（`crate::files`）和空间的 `SPACE.md`；空的写 (empty)，
 //!    每份太长只放开头，提示用 `read_file` 读全文。用户和助手都能改，所以排在工具后面；
 //! 4. 现场：空间概况（篇数和最近改过的几篇，带标识）、这句话附带的资源（只给个开头，要更多自己去读）。
 //!
@@ -17,6 +17,8 @@ pub const BASE: &str = include_str!("prompt/base.md");
 pub const GUIDE: usize = 2000;
 /// 系统提示词里的 `SOUL.md`、`IDENTITY.md`、`USER.md` 各最多放几个字。
 pub const FILE: usize = 2000;
+/// 系统提示词里的 `MEMORY.md` 最多放几个字（记忆要整份放进来，给得多些）。
+pub const MEMORY: usize = 4000;
 
 /// 第 1 层：基础提示词，填好名字和模型。
 pub fn base(shelf: &Shelf) -> String {
@@ -27,7 +29,7 @@ pub fn base(shelf: &Shelf) -> String {
 /// 第 2 层：工具（读的、写的都有；难撤销的几样由应用先问用户）。
 pub const TOOLS: &str = "## Tools in This Conversation\n\
         Only the tools in this request's tool list exist right now. Anything else these instructions mention that is not in the list \
-        (such as memory_search, read_conversation, load_tools, your computer, margin-docs/, or MEMORY.md) is not available yet: \
+        (such as read_conversation, load_tools, your computer, or margin-docs/) is not available yet: \
         don't claim to use it, and tell the user plainly when a task needs it.\n\n\
         To look around the space: list_folder (folders and an overview of the space), search (find documents, or search inside one), \
         read_document (read a document, or SPACE.md), list_tasks (tasks and reminders), backlinks (who links to a document), list_trash (recently deleted). \
@@ -38,8 +40,10 @@ pub const TOOLS: &str = "## Tools in This Conversation\n\
         SPACE.md can be edited with the first three as well. Read before you edit and use the block ids you read; new blocks carry no block id, \
         and a <keep/> left as it is keeps that block untouched. Use replace_text to change a few words and update_blocks to rewrite whole blocks. \
         Don't change anything the user didn't ask you to change, and afterwards say briefly what you changed.\n\n\
-        Runtime files (SPACE.md, SOUL.md, IDENTITY.md, USER.md) are plain text: read one with read_file and change it with edit_file \
-        (replace the whole file, swap words, or append a line). Your name and avatar are set in the app, not in IDENTITY.md.\n\n\
+        Runtime files (SPACE.md, SOUL.md, IDENTITY.md, USER.md, MEMORY.md) are plain text: read one with read_file and change it with edit_file \
+        (replace the whole file, swap words, or append a line). Your name and avatar are set in the app, not in IDENTITY.md. \
+        To remember something, append one line to MEMORY.md with edit_file; to recall, use memory_search, which searches MEMORY.md \
+        and your earlier conversations with the user in this space.\n\n\
         Moving documents or folders to the trash, and deleting five or more blocks in one update_blocks call, first show the user a confirmation card. \
         Just make the call; the app asks for you. If the user declines, the result says so: leave it undone and don't try another way around it.\n\n\
         When the user asks for a picture, use generate_image: write the prompt as English tags, pass me=true when you draw yourself, \
@@ -57,12 +61,13 @@ fn section(name: &str, text: &str, cap: usize, about: &str) -> String {
 
 /// 第 3 层：运行时文件。
 pub fn files(shelf: &Shelf) -> String {
-    use crate::files::{IDENTITY, SOUL, USER};
+    use crate::files::{IDENTITY, MEMORY as MEMORY_MD, SOUL, USER};
     let f = &shelf.files;
     let mut s = format!("## Your Runtime Files\nYour name is {}.\n", shelf.name());
     s += &section(SOUL, &f.soul, FILE, "");
     s += &section(IDENTITY, &f.identity, FILE, "");
     s += &section(USER, &f.user, FILE, "");
+    s += &section(MEMORY_MD, &f.memory, MEMORY, "");
     s += &section(SPACE_MD, &shelf.guide, GUIDE, "What the user wrote for you about this space:\n\n");
     s
 }
