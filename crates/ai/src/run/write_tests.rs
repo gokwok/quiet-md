@@ -41,7 +41,7 @@ impl Lib {
     /// 这一刻的快照，可以改文档。
     fn shelf(&mut self) -> Shelf {
         let reader = self.store.reader();
-        let mut shelf = Shelf { library: Library::new(move |id| reader.load(id).ok()), permission: Permission::Write, guide: self.guide.clone(), ..Default::default() };
+        let mut shelf = Shelf { library: Library::new(move |id| reader.load(id).ok()), guide: self.guide.clone(), ..Default::default() };
         if let Some((id, e)) = &self.open { shelf.library.put(id, e.doc.clone()); }
         self.refresh(&mut shelf);
         shelf
@@ -134,28 +134,16 @@ fn unique(doc: &Document) {
 }
 
 #[test]
-fn write_tools_only_when_editable() {
+fn write_tools_always_offered() {
     let mut lib = Lib::new();
-    let id = lib.doc("笔记", "第一段。", None);
-    let mut shelf = lib.shelf();
-    // 只读：请求里只有读的六样，硬调写的也不做。
-    shelf.permission = Permission::Read;
-    let mut core = agent::Agent::new(4);
-    let Act::Ask(body) = core.begin("改一下", &[], &shelf) else { panic!() };
-    assert_eq!(body["tools"].as_array().unwrap().len(), 6);
-    assert!(body["messages"][0]["content"].as_str().unwrap().contains("read-only"));
-    let mut log = Changes::default();
-    let out = w(&mut shelf, &mut lib, &mut log, "replace_text", serde_json::json!({ "doc": id, "edits": [{ "old": "第一", "new": "第二" }] }));
-    assert!(out.starts_with("错误：这段对话是只读的"), "{out}");
-    assert!(tools::run(&shelf, &call("trash", serde_json::json!({ "ids": [id] }))).starts_with("错误：这段对话是只读的"));
-    assert!(log.is_empty() && lib.text(&id) == ["第一段。"]);
-    // 可编辑：十六样，提示里说了能改。
-    shelf.permission = Permission::Write;
-    let Act::Ask(body) = core.begin("改一下", &[], &shelf) else { panic!() };
+    let shelf = lib.shelf();
+    // 没有只读：读的六样加写的十样，提示里说了能改、危险的几样会先问。
+    let Act::Ask(body) = agent::Agent::new(4).begin("改一下", &[], &shelf) else { panic!() };
     let names: Vec<&str> = body["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
     assert_eq!(names.len(), 16);
     assert!(write::NAMES.iter().all(|n| names.contains(n)));
-    assert!(body["messages"][0]["content"].as_str().unwrap().contains("you can change the space"));
+    let sys = body["messages"][0]["content"].as_str().unwrap();
+    assert!(sys.contains("You can also change the space") && sys.contains("confirmation card") && !sys.contains("read-only"));
 }
 
 #[test]
@@ -555,17 +543,91 @@ fn generate_image_checks_places_and_rolls_back() {
 #[test]
 fn generate_image_is_a_write_tool() {
     let mut lib = Lib::new();
-    let mut shelf = lib.shelf();
-    shelf.permission = Permission::Read;
-    let mut log = Changes::default();
-    let out = w(&mut shelf, &mut lib, &mut log, "generate_image", serde_json::json!({ "prompt": "cat" }));
-    assert!(out.starts_with("错误：这段对话是只读的"), "{out}");
-    assert!(lib.pictures.is_empty());
-    let Act::Ask(body) = agent::Agent::new(4).begin("画一只猫", &[], &shelf) else { panic!() };
-    assert!(!body["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "generate_image"));
-    shelf.permission = Permission::Write;
+    let shelf = lib.shelf();
     let Act::Ask(body) = agent::Agent::new(4).begin("画一只猫", &[], &shelf) else { panic!() };
     assert!(body["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "generate_image"));
     assert!(body["messages"][0]["content"].as_str().unwrap().contains("generate_image"));
+    assert!(write::is_write("generate_image") && write::confirm(&shelf, &call("generate_image", serde_json::json!({ "prompt": "cat" }))).is_none());
     assert_eq!(write::label(&shelf, &call("generate_image", serde_json::json!({ "prompt": "cat" }))), "画一张图");
+}
+
+/// 宿主的循环（照 iOS 的样子）：读的照快照做、写的照 `Lib` 做，要问用户时照 `answer` 答；`None` 是用户在确认卡前停了，run 到此为止。
+/// 返回最后的回答（停了是 `None`）、每份请求体和确认卡上的话。
+fn run_with(lib: &mut Lib, shelf: &mut Shelf, log: &mut Changes, mut script: Vec<Reply>, answer: Option<bool>) -> (Option<String>, Vec<Value>, Vec<String>) {
+    script.reverse();
+    let mut core = agent::Agent::new(8);
+    let (mut asks, mut asked) = (vec![], vec![]);
+    let mut act = core.begin("整理一下", &[], shelf);
+    loop {
+        act = match act {
+            Act::Ask(b) => { asks.push(b); core.reply(shelf, script.pop().expect("剧本说完了还在要")) }
+            Act::Use(calls) => {
+                let r = calls.into_iter().map(|c| { let out = if write::is_write(&c.name) { write::run(shelf, lib, log, &c) } else { tools::run(shelf, &c) }; (c, out) }).collect();
+                core.results(shelf, r)
+            }
+            Act::Confirm { call, summary } => { asked.push(summary); match answer { Some(yes) => core.confirmed(shelf, call, yes), None => return (None, asks, asked) } }
+            Act::Finish(t) => return (Some(t), asks, asked),
+        };
+    }
+}
+
+/// 移到最近删除要先问：同意了照常删；不同意不删，结果是「用户没同意」，同一轮别的照做；停了就什么都不做。
+#[test]
+fn trash_asks_first_approve_reject_stop() {
+    for answer in [Some(true), Some(false), None] {
+        let mut lib = Lib::new();
+        let (a, b) = (lib.doc("旧草稿", "草稿。", None), lib.doc("周报", "本周。", None));
+        let mut shelf = lib.shelf();
+        let mut log = Changes::default();
+        let c = |id: &str, name: &str, args: Value| Call { id: id.into(), name: name.into(), args: args.to_string() };
+        let script = vec![
+            Reply { text: String::new(), calls: vec![c("c1", "list_folder", serde_json::json!({})), c("c2", "trash", serde_json::json!({ "ids": [a] })), c("c3", "rename", serde_json::json!({ "id": b, "title": "周报（定稿）" }))] },
+            Reply { text: "好了".into(), calls: vec![] },
+        ];
+        let (text, asks, asked) = run_with(&mut lib, &mut shelf, &mut log, script, answer);
+        assert_eq!(asked, ["要把《旧草稿》移到最近删除吗？"]);
+        match answer {
+            Some(yes) => {
+                assert_eq!(text.as_deref(), Some("好了"));
+                // 第二份请求里三样的结果都在，照原来的顺序。
+                let msgs = asks[1]["messages"].as_array().unwrap();
+                let tools: Vec<(&str, &str)> = msgs.iter().filter(|m| m["role"] == "tool").map(|m| (m["tool_call_id"].as_str().unwrap(), m["content"].as_str().unwrap())).collect();
+                assert_eq!(tools.iter().map(|t| t.0).collect::<Vec<_>>(), ["c1", "c2", "c3"]);
+                assert_eq!(lib.trashed(&a), yes);
+                if yes { assert!(tools[1].1.contains("已移到最近删除")); } else { assert_eq!(tools[1].1, write::DECLINED); }
+                assert_eq!(lib.entry(&b).unwrap().title, "周报（定稿）");
+                assert_eq!(log.ops.len(), if yes { 2 } else { 1 });
+            }
+            None => {
+                assert!(text.is_none() && asks.len() == 1);
+                assert!(!lib.trashed(&a) && lib.entry(&b).unwrap().title == "周报" && log.is_empty());
+            }
+        }
+    }
+}
+
+/// 一次删掉 `DROPS` 块以上要先问，少几块不问；不同意时一块不删。
+#[test]
+fn deleting_many_blocks_asks_first() {
+    let mut lib = Lib::new();
+    let id = lib.doc("笔记", "一。\n\n二。\n\n三。\n\n四。\n\n五。\n\n六。", None);
+    let mut shelf = lib.shelf();
+    let out = read(&shelf, &id);
+    let edits = |n: usize, md: &str| -> Vec<Value> { ["一", "二", "三", "四", "五"][..n].iter().map(|t| serde_json::json!({ "block": num(&out, t), "markdown": md })).collect() };
+    let drop = |n: usize| serde_json::json!({ "doc": id, "edits": edits(n, "") });
+    assert_eq!(write::confirm(&shelf, &call("update_blocks", drop(4))), None);
+    assert_eq!(write::confirm(&shelf, &call("update_blocks", drop(5))).as_deref(), Some("要删掉《笔记》里的 5 块吗？"));
+    // 改写（不是删）不问。
+    let rewrite = serde_json::json!({ "doc": id, "edits": edits(5, "改") });
+    assert_eq!(write::confirm(&shelf, &call("update_blocks", rewrite)), None);
+    let mut log = Changes::default();
+    let script = vec![
+        Reply { text: String::new(), calls: vec![Call { id: "d".into(), name: "update_blocks".into(), args: drop(5).to_string() }] },
+        Reply { text: "那就不删了".into(), calls: vec![] },
+    ];
+    let (text, asks, asked) = run_with(&mut lib, &mut shelf, &mut log, script, Some(false));
+    assert_eq!((text.as_deref(), asked.len()), (Some("那就不删了"), 1));
+    assert_eq!(asks[1]["messages"].as_array().unwrap().last().unwrap()["content"], write::DECLINED);
+    assert_eq!(lib.text(&id).len(), 6);
+    assert!(log.is_empty());
 }

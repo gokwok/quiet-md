@@ -71,9 +71,11 @@ impl Core for Tavern {
         Act::Ask(body)
     }
 
-    fn reply(&mut self, reply: Reply) -> Act { Act::Finish(reply.text) }
+    fn reply(&mut self, _: &Shelf, reply: Reply) -> Act { Act::Finish(reply.text) }
 
     fn results(&mut self, _: &Shelf, _: Vec<(Call, String)>) -> Act { Act::Finish(String::new()) }
+
+    fn confirmed(&mut self, _: &Shelf, _: Call, _: bool) -> Act { Act::Finish(String::new()) }
 
     fn settled(&self, raw: &str) -> usize { self.shaper.settled(raw) }
 

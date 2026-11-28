@@ -7,7 +7,7 @@
 //! 不放时间：用户的每句话自己带时间标签（`Shelf::stamp`，Agent 拼消息时加）。
 //!
 //! 占位符只在基础提示词里换：设定、`SPACE.md`、文档里写的 `{{…}}` 原样留着。基础提示词以外的几层也用英文，文档标题照样写成《》。
-use super::{Attached, Permission, Shelf, clip};
+use super::{Attached, Shelf, clip};
 
 /// 基础提示词（v2）。
 pub const BASE: &str = include_str!("prompt/base.md");
@@ -20,28 +20,25 @@ pub fn base(shelf: &Shelf) -> String {
     BASE.replace("{{name}}", shelf.name()).replace("{{model}}", model)
 }
 
-/// 第 2 层：工具。
-pub fn tools(shelf: &Shelf) -> String {
-    let mut s = String::from("## Tools in This Conversation\n\
+/// 第 2 层：工具（读的、写的都有；难撤销的几样由应用先问用户）。
+pub const TOOLS: &str = "## Tools in This Conversation\n\
         Only the tools in this request's tool list exist right now. Anything else these instructions mention that is not in the list \
         (such as memory_search, read_conversation, load_tools, your computer, margin-docs/, or runtime files other than SPACE.md) is not available yet: \
         don't claim to use it, and tell the user plainly when a task needs it.\n\n\
         To look around the space: list_folder (folders and an overview of the space), search (find documents, or search inside one), \
         read_document (read a document, or SPACE.md), list_tasks (tasks and reminders), backlinks (who links to a document), list_trash (recently deleted). \
         When you need what is in a document, look it up and read it first; never make up content the documents don't have. \
-        Calls that don't depend on each other can go in the same round.\n");
-    s += if shelf.permission == Permission::Write {
-        "\nIn this conversation you can change the space. Edit document bodies with insert_blocks (add new blocks), update_blocks (rewrite or delete blocks) \
+        Calls that don't depend on each other can go in the same round.\n\n\
+        You can also change the space. Edit document bodies with insert_blocks (add new blocks), update_blocks (rewrite or delete blocks) \
         and replace_text (swap words only); create_document makes a new document; create_folder, move, rename, trash and restore manage folders and documents. \
         SPACE.md can be edited with the first three as well. Read before you edit and use the block ids you read; new blocks carry no block id, \
         and a <keep/> left as it is keeps that block untouched. Use replace_text to change a few words and update_blocks to rewrite whole blocks. \
         Don't change anything the user didn't ask you to change, and afterwards say briefly what you changed.\n\n\
+        Moving documents or folders to the trash, and deleting five or more blocks in one update_blocks call, first show the user a confirmation card. \
+        Just make the call; the app asks for you. If the user declines, the result says so: leave it undone and don't try another way around it.\n\n\
         When the user asks for a picture, use generate_image: write the prompt as English tags, pass me=true when you draw yourself, \
         and pass doc and a position to put it in a document (otherwise it appears in the conversation). Each image takes a while and spends the user's credits, \
-        so don't draw unless asked.\n"
-    } else { "\nThis conversation is read-only: you cannot change documents. If the user asks for a change, tell them to switch the conversation to \"Can edit\".\n" };
-    s
-}
+        so don't draw unless asked.\n";
 
 /// 第 3 层：用户能改的（助手的名字和设定、`SPACE.md`）。
 pub fn files(shelf: &Shelf) -> String {
@@ -90,5 +87,5 @@ pub fn context(shelf: &Shelf) -> String {
 
 /// 整份系统提示词：四层照顺序，空行隔开。
 pub fn system(shelf: &Shelf) -> String {
-    [base(shelf), tools(shelf), files(shelf), context(shelf)].iter().map(|s| s.trim_end()).collect::<Vec<_>>().join("\n\n") + "\n"
+    [base(shelf), TOOLS.to_owned(), files(shelf), context(shelf)].iter().map(|s| s.trim_end()).collect::<Vec<_>>().join("\n\n") + "\n"
 }

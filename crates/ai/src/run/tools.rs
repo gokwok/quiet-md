@@ -118,9 +118,9 @@ pub fn run(shelf: &Shelf, call: &Call) -> String {
         "list_tasks" => list_tasks(shelf, &a),
         "backlinks" => backlinks(shelf, &a),
         "list_trash" => list_trash(shelf, &a),
-        other if super::write::is_write(other) => Err("这段对话是只读的，改不了文档。要改的话请用户把权限换成「可编辑」。".into()),
-        other => Err(format!("没有叫 {other} 的工具。能用的是 list_folder、search、read_document、list_tasks、backlinks、list_trash{}。",
-            if shelf.permission == super::Permission::Write { "，还有写的 ".to_owned() + &super::write::NAMES.join("、") } else { String::new() })),
+        // 写的由宿主在主线程上做（`write::run`），走到这里是宿主漏了。
+        other if super::write::is_write(other) => Err(format!("{other} 这次没能执行。")),
+        other => Err(format!("没有叫 {other} 的工具。能用的是 list_folder、search、read_document、list_tasks、backlinks、list_trash，还有写的 {}。", super::write::NAMES.join("、"))),
     };
     out.unwrap_or_else(|e| format!("错误：{e}"))
 }

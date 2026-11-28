@@ -5,11 +5,12 @@
 //! 文件夹页左下角的 ✦ 带这个文件夹，主页的 ✦ 什么都不带（整个空间本来就是范围）。从别处进来开一段新对话；从同一处进来接着上次那段。
 //!
 //! 用哪个助手：这段对话自己选的 > 空间的默认助手 > 内置的 MarginAI（`fdl_ai::assistants::Assistants::resolve`）。
-//! 卡片左下的胶囊是助手（头像和名字），菜单里换助手、临时换核心（酒馆 / Agent）；旁边是权限（只读 / 可编辑，按对话记，默认照助手的；
-//! 酒馆不调工具，权限灰着）。用户说了第一句以后助手和核心就定了（换的话开新对话），权限随时能改。
+//! 卡片左下的胶囊是助手（头像和名字），菜单里换助手、临时换核心（酒馆 / Agent）。用户说了第一句以后助手和核心就定了（换的话开新对话）。
 //! 新对话先显示助手的开场白（有的话），说第一句时它才记进对话。
 //!
-//! 一次 run 由选定的核心驱动（`fdl_ai::run`）：酒馆一次请求，Agent 带文档工具循环（可编辑时还有写的工具）。宿主在这里：素材快照（`Shelf`：
+//! 一次 run 由选定的核心驱动（`fdl_ai::run`）：酒馆一次请求，Agent 带文档工具循环（读的、写的都有，没有只读）。
+//! 难撤销的几样（移到最近删除、一次删掉好几块）核心先要用户点头（`Act::Confirm`）：这一轮停在对话里的确认卡上，点「删除」才执行，
+//! 点「取消」或者停下就当不同意，把「用户没同意」交回模型。宿主在这里：素材快照（`Shelf`：
 //! 空间的 `SPACE.md`、助手的名字和设定、附带的资源）在主线程上备好，整个 run 在 `assistant::llm` 的运行时上跑（网络、执行工具、成形），
 //! 每一步经 channel 交回主线程给界面。一次只有一个 run；关掉页面、切到后台照样跑完（`background`）。
 //! 读的工具在运行时上照快照做；写的工具带着快照交回主线程（`Up::Write`），照 `margin_write.rs` 落到编辑器和文档库里，
@@ -19,7 +20,7 @@
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, path::PathBuf, time::{Duration, Instant}};
 
 use fdl_ai::assistants::Assistant;
-use fdl_ai::run::{self, Act, Attached, Call, Core, Identity, Kind, Permission, Reply, Resource, Role, Shelf, changes::Changes, chat::{self, Chat, Item}, tools, write};
+use fdl_ai::run::{self, Act, Attached, Call, Core, Identity, Kind, Reply, Resource, Role, Shelf, changes::Changes, chat::{self, Chat, Item}, tools, write};
 use fdl_ai::tavern::library::{self, Settings};
 use futures::{StreamExt, channel::{mpsc, oneshot}};
 use gpui::{prelude::FluentBuilder, *};
@@ -48,8 +49,6 @@ const REMOVE: [&str; 8] = ["margin-res-0", "margin-res-1", "margin-res-2", "marg
 const WHO: &str = "margin-who:";
 const CORE_TAVERN: &str = "margin-core-tavern";
 const CORE_AGENT: &str = "margin-core-agent";
-const PERM_READ: &str = "margin-perm-read";
-const PERM_WRITE: &str = "margin-perm-write";
 const UNDO_OK: &str = "margin-undo-ok";
 const UNDO_CANCEL: &str = "margin-undo-cancel";
 const SLIDE: Duration = Duration::from_millis(320);
@@ -68,6 +67,8 @@ struct Live {
     changes: Changes,
     /// 这一轮画在对话里的图（`imagine` 的记录标识）。
     images: Vec<String>,
+    /// 等用户点头的那一样：确认卡上的话和交回答案的口子（这一轮丢掉时口子跟着断，就当不同意）。
+    confirm: Option<(String, oneshot::Sender<bool>)>,
 }
 
 struct Page {
@@ -160,7 +161,7 @@ fn show(_: &mut Workspace, entry: Vec<Resource>, _: &mut Window, cx: &mut Contex
         let same = p.as_ref().is_some_and(|p| p.entry == entry);
         if same { if let Some(p) = p.as_mut() { p.space = space; } } else {
             if let Some(p) = p.as_mut() { save_live(p); }
-            *p = Some(Page { chat: fresh(space.as_deref()), resources: entry.clone(), entry, space, live: None, shaped: HashMap::new(), expanded: HashSet::new(), recent: vec![], listed: HashSet::new(), asking: None });
+            *p = Some(Page { chat: fresh(), resources: entry.clone(), entry, space, live: None, shaped: HashMap::new(), expanded: HashSet::new(), recent: vec![], listed: HashSet::new(), asking: None });
         }
     });
     let fresh = PAGE.with(|p| p.borrow().as_ref().is_some_and(|p| !p.chat.started()));
@@ -209,7 +210,7 @@ pub fn menu_action(id: &str, w: &mut Workspace, window: &mut Window, cx: &mut Co
             super::glass::haptic();
             with(&mut |p| {
                 save_live(p);
-                p.chat = fresh(p.space.as_deref());
+                p.chat = fresh();
                 p.resources = p.entry.clone();
                 (p.shaped, p.expanded, p.listed, p.asking) = (HashMap::new(), HashSet::new(), HashSet::new(), None);
             });
@@ -220,7 +221,7 @@ pub fn menu_action(id: &str, w: &mut Workspace, window: &mut Window, cx: &mut Co
             with(&mut |p| {
                 save_live(p);
                 let _ = chat::delete(&dir(), &p.chat.id);
-                p.chat = fresh(p.space.as_deref());
+                p.chat = fresh();
                 p.resources = p.entry.clone();
                 (p.shaped, p.expanded, p.listed, p.asking) = (HashMap::new(), HashSet::new(), HashSet::new(), None);
             });
@@ -235,9 +236,8 @@ pub fn menu_action(id: &str, w: &mut Workspace, window: &mut Window, cx: &mut Co
         _ if let Some(a) = id.strip_prefix(WHO) => {
             with(&mut |p| if !p.chat.started() {
                 p.chat.assistant = Some(a.to_owned());
-                // 换了助手：核心回到它自己的，权限照它的默认。
+                // 换了助手：核心回到它自己的。
                 p.chat.core = None;
-                p.chat.permission = who(&p.chat, p.space.as_deref()).permission;
             });
             cx.notify();
         }
@@ -250,11 +250,6 @@ pub fn menu_action(id: &str, w: &mut Workspace, window: &mut Window, cx: &mut Co
             if let Some(i) = PAGE.with(|p| p.borrow().as_ref().and_then(|p| p.asking.as_ref().map(|a| a.0))) { undo(w, i, window, cx); }
         }
         UNDO_CANCEL => { with(&mut |p| p.asking = None); cx.notify(); }
-        PERM_READ | PERM_WRITE => {
-            let to = if id == PERM_WRITE { Permission::Write } else { Permission::Read };
-            with(&mut |p| { p.chat.permission = to; if p.chat.started() { let _ = chat::save(&dir(), &p.chat); } });
-            cx.notify();
-        }
         _ if let Some(i) = CHATS.iter().position(|c| *c == id) => {
             let target = PAGE.with(|p| p.borrow().as_ref().and_then(|p| p.recent.get(i).map(|(id, _)| id.clone())));
             if let Some(c) = target.and_then(|id| chat::load(&dir(), &id)) {
@@ -296,7 +291,7 @@ fn zone() -> (String, i64) {
 
 /// 素材快照：文档库里每篇的标题、所在、标签、链接和正文（纯文字），文件夹，最近删除，读正文的办法（后台线程上只读地读文件，
 /// 编辑器里开着的那篇用编辑器里的），空间的 `SPACE.md`，助手，附带的资源（文档是 Markdown）。
-fn shelf(w: &Workspace, resources: &[Resource], a: &Assistant, permission: Permission, at: u64, cx: &App) -> Shelf {
+fn shelf(w: &Workspace, resources: &[Resource], a: &Assistant, at: u64, cx: &App) -> Shelf {
     let (docs, dirs, trash) = host::catalog(w);
     let reader = w.store.reader();
     let library = run::Library::new(move |id| reader.load(id).ok());
@@ -320,7 +315,7 @@ fn shelf(w: &Workspace, resources: &[Resource], a: &Assistant, permission: Permi
     let (zone, offset) = zone();
     Shelf {
         space, guide, assistant: Identity { name: a.name.clone(), description: a.description.clone() }, docs, folders: dirs, trash, library,
-        attached, permission, now: at, zone, offset, ..Default::default()
+        attached, now: at, zone, offset, ..Default::default()
     }
 }
 
@@ -333,12 +328,8 @@ fn inside(w: &Workspace, folder: &str) -> Vec<String> {
     docs.into_iter().map(|e| e.id.clone()).collect()
 }
 
-/// 新开一段对话：助手跟着空间的默认，权限照它的默认。
-fn fresh(space: Option<&str>) -> Chat {
-    let mut c = Chat::new(new_id(), now());
-    c.permission = who(&c, space).permission;
-    c
-}
+/// 新开一段对话：助手跟着空间的默认（说第一句时才记下）。
+fn fresh() -> Chat { Chat::new(new_id(), now()) }
 
 /// 选中的块的 Markdown（进来时从编辑器里取；块的标识不跨启动）。不带标题，标题另给。
 fn picked(d: &crate::model::Document, ids: &[String]) -> String {
@@ -352,8 +343,8 @@ fn picked(d: &crate::model::Document, ids: &[String]) -> String {
 }
 
 /// 网络那头交回来的。
-/// `Write`：一次写的调用交给主线程做，带着快照过去、带着刷新过的快照和结果回来。
-enum Up { Thinking, Step(String), Preview { stored: String, blocks: Vec<Block> }, Done { stored: String, blocks: Vec<Block> }, Failed(String), Write { shelf: Shelf, call: Call, reply: oneshot::Sender<(Shelf, String)> } }
+/// `Write`：一次写的调用交给主线程做，带着快照过去、带着刷新过的快照和结果回来。`Confirm`：要用户点头，答案从 `reply` 回去。
+enum Up { Thinking, Step(String), Preview { stored: String, blocks: Vec<Block> }, Done { stored: String, blocks: Vec<Block> }, Failed(String), Write { shelf: Shelf, call: Call, reply: oneshot::Sender<(Shelf, String)> }, Confirm { summary: String, reply: oneshot::Sender<bool> } }
 
 fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     let input = input.trim().to_owned();
@@ -363,7 +354,7 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     let Some((base, key, model, effort)) = assistant::text::for_model(a.model.as_ref()) else { return toast(tr("先在 设置 › 模型 里选择模型", "Choose a model in Settings › Models first").into()) };
     // 这句话的时间：快照和记进对话的是同一刻，下次当历史发出去时标签一字不差。
     let at = now();
-    let mut shelf = shelf(w, &resources, &a, c.permission, at, cx);
+    let mut shelf = shelf(w, &resources, &a, at, cx);
     shelf.model = assistant::text::display(a.model.as_ref(), &model);
     let mut history = c.history();
     // 开场白这次才记进对话：第一次请求里也要有它。
@@ -390,7 +381,7 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
             if p.chat.items.is_empty() && !a.greeting.trim().is_empty() { p.chat.items.push(Item { role: Role::Assistant, text: a.greeting.trim().to_owned(), at: p.chat.created, ..Default::default() }); }
         }
         p.chat.items.push(Item { role: Role::User, text: input, resources, at, ..Default::default() });
-        p.live = Some(Live { turn, call: call.abort_handle(), _ticket: ticket, steps: vec![], blocks: vec![], stored: String::new(), model, changes: Changes::default(), images: vec![] });
+        p.live = Some(Live { turn, call: call.abort_handle(), _ticket: ticket, steps: vec![], blocks: vec![], stored: String::new(), model, changes: Changes::default(), images: vec![], confirm: None });
         let _ = chat::save(&dir(), &p.chat);
     });
     card::blur();
@@ -438,7 +429,14 @@ async fn drive(mut core: Box<dyn Core>, mut shelf: Shelf, input: String, history
                 }
                 // 这一轮要调工具：它边调边说的那几句不算回答，预览清掉。
                 if !reply.calls.is_empty() && settled > 0 && !send(Up::Preview { stored: String::new(), blocks: vec![] }) { return; }
-                core.reply(reply)
+                core.reply(&shelf, reply)
+            }
+            Act::Confirm { call, summary } => {
+                // 等用户在确认卡上点；这一轮被停掉、换下去（口子断了）就当不同意。
+                let (reply, back) = oneshot::channel();
+                if !send(Up::Confirm { summary, reply }) { return; }
+                let yes = back.await.unwrap_or(false);
+                core.confirmed(&shelf, call, yes)
             }
             Act::Use(calls) => {
                 let mut results: Vec<(Call, String)> = vec![];
@@ -475,6 +473,7 @@ fn apply(p: &mut Page, u: Up) {
             let _ = chat::save(&dir(), &p.chat);
         }
         Up::Write { .. } => {}
+        Up::Confirm { summary, reply } => live.confirm = Some((summary, reply)),
         Up::Failed(e) => {
             let live = p.live.take().unwrap();
             live._ticket.fail();
@@ -514,15 +513,14 @@ fn retry(w: &mut Workspace, cx: &mut Context<Workspace>) {
     }
 }
 
-/// 主线程上做一次写的调用：还是这一轮、对话还是可编辑才做（权限随时能改），改动记进这一轮。
+/// 主线程上做一次写的调用：还是这一轮才做，改动记进这一轮。
 /// 开始画图的（`generate_image`）等那张画完或失败了再回话，步骤一直停在「画一张图」上。
 fn write_now(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>, turn: u64, mut shelf: Shelf, call: Call, reply: oneshot::Sender<(Shelf, String)>) {
     let state = PAGE.with(|p| p.borrow_mut().as_mut().and_then(|p| {
-        let (permission, look) = (p.chat.permission, look(&who(&p.chat, p.space.as_deref())));
-        p.live.as_mut().filter(|l| l.turn == turn).map(|l| (std::mem::take(&mut l.changes), permission, look))
+        let look = look(&who(&p.chat, p.space.as_deref()));
+        p.live.as_mut().filter(|l| l.turn == turn).map(|l| (std::mem::take(&mut l.changes), look))
     }));
-    let Some((mut log, permission, look)) = state else { let _ = reply.send((shelf, tr("错误：这一轮已经停了，没有改。", "Error: this turn has stopped; nothing was changed.").into())); return };
-    shelf.permission = permission;
+    let Some((mut log, look)) = state else { let _ = reply.send((shelf, tr("错误：这一轮已经停了，没有改。", "Error: this turn has stopped; nothing was changed.").into())); return };
     // 不借着 `PAGE` 做：文档库、编辑器那边可能回头来问助手页的状态。
     let mut host = host::Ios::new(w, window, cx);
     host.look = look;
@@ -637,14 +635,14 @@ fn content(p: &Page, w: &Workspace, settled: bool, window: &mut Window, cx: &mut
             _ => assistant_item(p, i, item, &a, wide, cx),
         });
     }
-    if let Some(live) = &p.live { list = list.child(live_item(live, wide)); }
+    if let Some(live) = &p.live { list = list.child(live_item(live, wide, cx)); }
     if p.live.is_some() { window.request_animation_frame(); }
 
     let top: Vec<card::Chip> = p.resources.iter().take(REMOVE.len()).enumerate().map(|(i, r)| {
         let (title, glyph) = label(w, r);
         card::Chip { title, glyph, picture: None, menu: vec![menu::Item::new(REMOVE[i], tr("移除", "Remove"), "minus.circle", 0)], off: false }
     }).collect();
-    let chips = [who_chip(&p.chat, &a), perm_chip(p.chat.permission, core_of(&p.chat, &a) == Kind::Tavern)];
+    let chip = who_chip(&p.chat, &a);
     // 要回滚的那条之后又被手动改过：系统提示框问一次。
     if let Some((_, titles)) = &p.asking && settled {
         let body = crate::localized_format!("{} 在助手改完之后又被改过，回滚会把这些修改一起撤掉。", "{} changed after the assistant edited it. Reverting also discards those edits.", titles.join("、"));
@@ -655,7 +653,7 @@ fn content(p: &Page, w: &Workspace, settled: bool, window: &mut Window, cx: &mut
         .child(bar)
         .child(list)
         .children(mention.filter(|_| settled))
-        .child(div().absolute().left(px(12.)).bottom(bottom).when(settled, |d| d.child(card::slot(top, chips, p.live.is_some()))))
+        .child(div().absolute().left(px(12.)).bottom(bottom).when(settled, |d| d.child(card::slot(top, chip, p.live.is_some()))))
         .into_any_element()
 }
 
@@ -671,15 +669,6 @@ fn who_chip(c: &Chat, a: &Assistant) -> card::Chip {
     let kinds = [Kind::Tavern, Kind::Agent].map(|x| { let it = menu::Item::new(if x == Kind::Agent { CORE_AGENT } else { CORE_TAVERN }, core_name(x), "", 0).checked(x == k); if locked && x != k { it.disabled() } else { it } });
     items.push(menu::Item::new("margin-core", tr("核心", "Core"), "cpu", 1).sub(core_name(k)).kids(kinds.to_vec()));
     card::Chip { title: a.name.clone(), glyph: "person.crop.circle", picture: roles::avatar_picture(a.avatar.as_deref()), menu: items, off: false }
-}
-
-/// 权限那颗：只读 / 可编辑。酒馆核心不调工具，改不了文档：灰着。
-fn perm_chip(p: Permission, tavern: bool) -> card::Chip {
-    let (title, glyph) = match p { Permission::Read => (tr("只读", "Read only"), "eye"), Permission::Write => (tr("可编辑", "Can edit"), "pencil") };
-    card::Chip { title: title.into(), glyph, picture: None, menu: vec![
-        menu::Item::new(PERM_READ, tr("只读", "Read only"), "eye", 0).checked(p == Permission::Read),
-        menu::Item::new(PERM_WRITE, tr("可编辑", "Can edit"), "pencil", 0).checked(p == Permission::Write),
-    ], off: tavern }
 }
 
 /// @ 搜索：标题里有这些字的文件夹和文档（空着是最近改过的），点一个带上。浮在卡片上面。
@@ -769,9 +758,32 @@ fn assistant_item(p: &Page, i: usize, item: &Item, a: &Assistant, wide: f32, cx:
     col.into_any_element()
 }
 
-/// 正在跑的那条：步骤、写出来的，还没出字时一行在做什么（淡淡地一明一暗）。
-fn live_item(live: &Live, wide: f32) -> AnyElement {
+/// 用户在确认卡上点了：答案交回去，卡片收起。
+fn answer(yes: bool, cx: &mut Context<Workspace>) {
+    super::glass::haptic();
+    if let Some((_, reply)) = PAGE.with(|p| p.borrow_mut().as_mut().and_then(|p| p.live.as_mut()).and_then(|l| l.confirm.take())) { let _ = reply.send(yes); }
+    cx.notify();
+}
+
+/// 对话里的确认卡：要做的那件事，下面「取消」「删除」。
+fn confirm_card(summary: &str, cx: &mut Context<Workspace>) -> AnyElement {
+    let button = |id: &'static str, label: &'static str, color: Hsla| div().id(id).h(px(36.)).px(px(18.)).flex().items_center().rounded_full().bg(Theme::bg_body()).active(|d| d.bg(Theme::fill_pressed()))
+        .text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(label);
+    div().w_full().p(px(14.)).rounded(px(18.)).bg(super::search_fill()).flex().flex_col().gap(px(12.))
+        .child(div().text_size(px(16.)).line_height(px(23.)).text_color(Theme::text()).child(summary.to_owned()))
+        .child(div().flex().justify_end().gap(px(8.))
+            .child(button("margin-decline", tr("取消", "Cancel"), Theme::text()).on_click(cx.listener(|_, _, _, cx| answer(false, cx))))
+            .child(button("margin-approve", tr("删除", "Delete"), Theme::danger()).on_click(cx.listener(|_, _, _, cx| answer(true, cx)))))
+        .into_any_element()
+}
+
+/// 正在跑的那条：步骤、写出来的，还没出字时一行在做什么（淡淡地一明一暗）；等用户点头时是确认卡。
+fn live_item(live: &Live, wide: f32, cx: &mut Context<Workspace>) -> AnyElement {
     let mut col = div().w_full().flex().flex_col().gap(px(10.));
+    if let Some((summary, _)) = &live.confirm {
+        if !live.steps.is_empty() { col = col.child(div().text_size(px(14.)).text_color(Theme::text_caption()).child(crate::localized_format!("已完成 {} 步", "{} steps done", live.steps.len()))); }
+        return col.child(confirm_card(summary, cx)).children(live.images.iter().map(|id| super::imagine::chat_picture(id, wide))).into_any_element();
+    }
     let pulse = |text: String| div().text_size(px(14.)).text_color(Theme::text_caption())
         .child(text).with_animation("margin-pulse", Animation::new(Duration::from_millis(1400)).repeat(), |d, t| d.opacity(0.45 + 0.55 * (1. - (t * std::f32::consts::TAU).cos()) / 2.));
     if live.blocks.is_empty() {

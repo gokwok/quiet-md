@@ -1,7 +1,7 @@
 //! 助手页底下的输入卡片：一整张原生玻璃，键盘收着时贴在屏幕下沿，键盘起来时贴在键盘上面。
 //! 最上面一排是这句话附带的资源：「@」（点了在输入框里打一个 @，弹出搜索），后面每样一颗小胶囊（文件夹、文档、选中的块），
 //! 点了出菜单「移除」；排不下可以横着滑。中间是要说的话（多行），打 @ 加字就是在搜要附带的东西（`mention`，列表由助手页画）。
-//! 最下面一排：左边是助手（头像和名字，菜单里换助手、临时换核心）和权限（只读 / 可编辑）两颗胶囊，右边是发送，助手在说时换成停止。
+//! 最下面一排：左边是助手胶囊（头像和名字，菜单里换助手、临时换核心），右边是发送，助手在说时换成停止。
 //! 和助手写作的卡片（`assist_card.rs`）一个做法：GPUI 那边只留一块占位（`slot`），卡片跟着占位走；按钮走 `ios::menu_action`。
 use std::cell::{Cell, RefCell};
 
@@ -30,11 +30,11 @@ pub const MENTION: &str = "margin-mention";
 
 /// 一颗胶囊上写什么、菜单里有什么：标题、SF Symbol（有 `picture` 时用图）、菜单（`menu::Item`，点了交给 `ios::menu_action`）。
 #[derive(Clone, PartialEq)]
-/// `off`：灰着点不动（比如酒馆核心不调工具，权限无从谈起）。
+/// `off`：灰着点不动。
 pub struct Chip { pub title: String, pub glyph: &'static str, pub picture: Option<(SharedString, std::sync::Arc<[u8]>)>, pub menu: Vec<menu::Item>, pub off: bool }
 
 struct Card {
-    view: *mut AnyObject, at: *mut AnyObject, strip: *mut AnyObject, res: Vec<*mut AnyObject>, chips: [*mut AnyObject; 2],
+    view: *mut AnyObject, at: *mut AnyObject, strip: *mut AnyObject, res: Vec<*mut AnyObject>, who: *mut AnyObject,
     text: *mut AnyObject, hint: *mut AnyObject, send: *mut AnyObject, frame: Bounds<Pixels>, dark: Option<bool>, shown: bool, busy: Option<bool>, faces: Vec<Chip>,
 }
 thread_local! {
@@ -119,17 +119,17 @@ fn mention_at(s: &str) -> Option<usize> {
     (at == 0 || s[..at].ends_with(char::is_whitespace)).then_some(at)
 }
 
-/// 占位：左右各留 12。`top` 是资源胶囊，`chips` 是助手和权限；`busy`：助手在说，发送换成停止。
-pub fn slot(top: Vec<Chip>, chips: [Chip; 2], busy: bool) -> AnyElement {
+/// 占位：左右各留 12。`top` 是资源胶囊，`who` 是助手；`busy`：助手在说，发送换成停止。
+pub fn slot(top: Vec<Chip>, who: Chip, busy: bool) -> AnyElement {
     let (_, _, viewport) = super::super::layout();
-    let faces: std::rc::Rc<Vec<Chip>> = std::rc::Rc::new(chips.into_iter().chain(top).collect());
+    let faces: std::rc::Rc<Vec<Chip>> = std::rc::Rc::new(std::iter::once(who).chain(top).collect());
     div().id("margin-card").occlude().w(viewport.width - px(24.)).h(px(HEIGHT)).relative()
         .on_mouse_down(MouseButton::Left, |_, window, cx| { cx.stop_propagation(); window.prevent_default(); })
         .child(canvas(move |bounds, window, _| place(bounds, &faces, busy, window), |_, _, _, _| {}).absolute().inset_0())
         .into_any_element()
 }
 
-/// `faces`：先是助手、权限两颗，后面是资源。
+/// `faces`：先是助手，后面是资源。
 fn place(frame: Bounds<Pixels>, faces: &[Chip], busy: bool, window: &Window) {
     let Ok(handle) = HasWindowHandle::window_handle(window) else { return; };
     let RawWindowHandle::UiKit(handle) = handle.as_raw() else { return; };
@@ -151,9 +151,8 @@ fn place(frame: Bounds<Pixels>, faces: &[Chip], busy: bool, window: &Window) {
         }
         let refaced = card.faces != faces;
         if refaced {
-            face(card.chips[0], &faces[0], false);
-            face(card.chips[1], &faces[1], false);
-            let top = &faces[2..];
+            face(card.who, &faces[0], false);
+            let top = &faces[1..];
             while card.res.len() < top.len() { let b = chip(card.strip, true); card.res.push(b); }
             for (i, b) in card.res.iter().enumerate() {
                 let _: () = msg_send![*b, setHidden: i >= top.len()];
@@ -233,7 +232,7 @@ unsafe fn build(parent: *mut AnyObject) -> Option<Card> {
         let _: () = msg_send![view, setHidden: true];
         let content: *mut AnyObject = msg_send![view, contentView];
         let color = |name: &std::ffi::CStr| -> *mut AnyObject { msg_send![AnyClass::get(c"UIColor").unwrap(), performSelector: objc2::runtime::Sel::register(name)] };
-        let chips = [chip(content, false), chip(content, false)];
+        let who = chip(content, false);
         // 「@」：和资源胶囊一样大的圆，点了在输入框里打 @。
         let at = chip(content, true);
         let _: () = msg_send![at, setShowsMenuAsPrimaryAction: false];
@@ -271,7 +270,7 @@ unsafe fn build(parent: *mut AnyObject) -> Option<Card> {
         let center: *mut AnyObject = msg_send![AnyClass::get(c"NSNotificationCenter").unwrap(), defaultCenter];
         let _: *mut AnyObject = msg_send![center, addObserverForName: ns_string("UITextViewTextDidChangeNotification"), object: text, queue: std::ptr::null_mut::<AnyObject>(), usingBlock: &*block];
         let _: () = msg_send![parent, addSubview: view];
-        Some(Card { view, at, strip, res: vec![], chips, text, hint, send, frame: Bounds::default(), dark: None, shown: false, busy: None, faces: vec![] })
+        Some(Card { view, at, strip, res: vec![], who, text, hint, send, frame: Bounds::default(), dark: None, shown: false, busy: None, faces: vec![] })
     }
 }
 
@@ -309,18 +308,15 @@ unsafe fn layout(card: &Card, w: f64) {
         let strip_x = PAD + TOP + 6.;
         set(card.strip, strip_x, PAD, w - strip_x - PAD, TOP);
         let mut x = 0.;
-        for b in card.res.iter().take(card.faces.len().saturating_sub(2)) { let bw = fit(*b).min(WIDEST); set(*b, x, 0., bw, TOP); x += bw + 6.; }
+        for b in card.res.iter().take(card.faces.len().saturating_sub(1)) { let bw = fit(*b).min(WIDEST); set(*b, x, 0., bw, TOP); x += bw + 6.; }
         let _: () = msg_send![card.strip, setContentSize: CGSize::new((x - 6.).max(0.), TOP)];
         let ty = PAD + TOP + 4.;
         set(card.text, PAD + 4., ty, w - PAD * 2. - 8., TEXT);
         set(card.hint, PAD + 4., ty + 8., w - PAD * 2. - 8., 22.);
         let y = ty + TEXT + 2.;
-        // 两颗胶囊按内容宽度排，排不下先缩助手那颗（名字可能很长）。
-        let room = w - PAD * 2. - SEND - 12.;
-        let perm = fit(card.chips[1]).min(room / 2.);
-        let who = fit(card.chips[0]).min(room - perm - 6.).max(44.);
-        set(card.chips[0], PAD, y, who, CHIP);
-        set(card.chips[1], PAD + who + 6., y, perm, CHIP);
+        // 助手胶囊按内容宽度，名字太长就缩。
+        let who = fit(card.who).min(w - PAD * 2. - SEND - 12.).max(44.);
+        set(card.who, PAD, y, who, CHIP);
         set(card.send, w - PAD - SEND, y, SEND, SEND);
     }
 }

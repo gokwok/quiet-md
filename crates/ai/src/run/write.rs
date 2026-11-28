@@ -1,4 +1,5 @@
-//! 写的工具：只作用于当前空间，对话的权限是「可编辑」时才有（只读时不在工具列表里，调了也不做）。
+//! 写的工具：只作用于当前空间，Agent 总有。难撤销的几样先问用户（`confirm`：移到最近删除，一次删掉 `DROPS` 块以上），
+//! 核心交出 `Act::Confirm`，宿主弹确认卡，同意了才照常执行；不同意的结果是 `DECLINED`。
 //!
 //! - 正文：`create_document`（新建一篇，正文是方言写的 Markdown，或者从别的文档拷块）、`insert_blocks`（插到某块前后、开头或结尾）、
 //!   `update_blocks`（一块改成一块或几块，空着是删掉）、`replace_text`（只换字，块的其他东西不动）；
@@ -28,6 +29,33 @@ pub const NAMES: [&str; 10] = ["create_document", "insert_blocks", "update_block
 /// `generate_image` 的画幅。
 pub const RATIOS: [&str; 3] = ["1:1", "2:3", "3:2"];
 pub fn is_write(name: &str) -> bool { NAMES.contains(&name) }
+/// `update_blocks` 一次删掉几块以上要先问（只数 markdown 空着的几处，删的块里的子块不另算）。
+pub const DROPS: usize = 5;
+/// 用户没同意时交回模型的结果。
+pub const DECLINED: &str = "用户没有同意，这一步没有做。不要再试，也不要换个办法做同一件事；用户自己又要求时再说。";
+
+/// 这一样要不要先问用户：要问就是确认卡上的那句话。
+pub fn confirm(shelf: &Shelf, call: &Call) -> Option<String> {
+    let a = args(call);
+    match call.name.as_str() {
+        "trash" => {
+            let ids = list_arg(&a, "ids");
+            let names: Vec<String> = ids.iter().take(3).map(|id| name_of(shelf, id)).collect();
+            match ids.len() {
+                0 => None,
+                1 => Some(format!("要把{}移到最近删除吗？", names[0])),
+                n if n <= 3 => Some(format!("要把{}移到最近删除吗？", names.join("、"))),
+                n => Some(format!("要把{}等 {n} 项移到最近删除吗？", names.join("、"))),
+            }
+        }
+        "update_blocks" => {
+            let n = a.get("edits").and_then(Value::as_array).map_or(0, |v| v.iter().filter(|e| e.get("markdown").and_then(Value::as_str).unwrap_or_default().trim().is_empty()).count());
+            let doc = match doc_arg(&a, "doc") { d if d == SPACE_MD => SPACE_MD.to_owned(), d => format!("《{}》", title_of(shelf, &d)) };
+            (n >= DROPS).then(|| format!("要删掉{doc}里的 {n} 块吗？"))
+        }
+        _ => None,
+    }
+}
 
 /// 一样东西现在在哪：上一层（`None` 顶层）、后一个（回去时排在它前面）；`local`：本机文件（文档库外面的，助手不动）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -127,7 +155,6 @@ pub fn label(shelf: &Shelf, call: &Call) -> String {
 
 /// 执行一次写的调用，记进 `log`，返回给模型看的文字。
 pub fn run(shelf: &mut Shelf, host: &mut dyn Host, log: &mut Changes, call: &Call) -> String {
-    if shelf.permission != super::Permission::Write { return "错误：这段对话是只读的，改不了文档。要改的话请用户把权限换成「可编辑」。".into(); }
     let a = args(call);
     let out = match call.name.as_str() {
         "create_document" => create_document(shelf, host, log, &a),

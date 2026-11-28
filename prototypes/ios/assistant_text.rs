@@ -130,11 +130,13 @@ pub(crate) fn for_model(m: Option<&fdl_ai::assistants::Model>) -> Option<(String
     }).or_else(main)
 }
 
-/// 模型的显示名（填进助手的提示词）：助手指定的、主模型和快速模型选的时候记下的名字，都没有就是模型标识。
+/// 模型的显示名（填进助手的提示词）：照模型列表里的名字（`slot_name`）；助手指定的、主模型、快速模型里找这个模型，都不是就照标识写。
 pub(crate) fn display(m: Option<&fdl_ai::assistants::Model>, model: &str) -> String {
     let p = prefs();
-    m.filter(|m| m.model == model).map(|m| m.name.clone()).into_iter().chain([&p.text_main, &p.text_fast].into_iter().filter(|s| s.model == model).map(|s| s.name.clone()))
-        .find(|n| !n.trim().is_empty()).unwrap_or_else(|| model.to_owned())
+    let own = m.filter(|m| m.model == model).map(|m| Slot { provider: m.provider.clone(), model: m.model.clone(), name: m.name.clone(), ..Default::default() });
+    let slot = own.or_else(|| [&p.text_main, &p.text_fast].into_iter().find(|s| s.model == model).cloned())
+        .unwrap_or_else(|| Slot { model: model.to_owned(), ..Default::default() });
+    slot_name(&slot)
 }
 
 fn find(id: &str) -> Option<Provider> { prefs().text_providers.into_iter().find(|p| p.id == id) }

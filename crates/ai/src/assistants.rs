@@ -1,4 +1,5 @@
-//! MarginAI 的助手：有名字、头像、设定和开场白，由一个核心驱动（酒馆或 Agent），带默认权限、模型、形象和声线。
+//! MarginAI 的助手：有名字、头像、设定和开场白，由一个核心驱动（酒馆或 Agent），带模型、形象和声线。
+//! 旧版存过的「默认权限」（`permission`）读进来不管，再存时就没了：助手总能改文档，危险的几样先问用户（`run::write::confirm`）。
 //! 存在全局库（`global`）的 `assistants.json`，所有空间共用；读得宽松：坏掉的条目跳过，缺的字段按默认。
 //! 总有一个内置的助手（标识 `marginai`，默认叫 Margin，Agent 核心）：能改不能删，排在最前。
 //!
@@ -46,16 +47,6 @@ impl Core {
     pub fn set_rounds(&mut self, n: usize) { self.config.insert("rounds".into(), n.clamp(1, 32).into()); }
 }
 
-/// 助手能不能改文档：默认只读，问了才改。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Permission { #[default] Read, Write }
-
-impl Permission {
-    pub fn id(self) -> &'static str { match self { Permission::Read => "read", Permission::Write => "write" } }
-    /// 不认识的按只读。
-    pub fn parse(s: &str) -> Permission { if s == "write" { Permission::Write } else { Permission::Read } }
-}
-
 /// 指定的模型：哪个服务商（这台设备的偏好里的标识）的哪个模型，选的时候的显示名。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Model { pub provider: String, pub model: String, pub name: String }
@@ -71,7 +62,6 @@ pub struct Assistant {
     /// 开场白，空的是没有。
     pub greeting: String,
     pub core: Core,
-    pub permission: Permission,
     /// `None` 跟着全局的主模型。
     pub model: Option<Model>,
     /// 形象：图像库（`imagine.json`）里的人物标识。
@@ -82,7 +72,7 @@ pub struct Assistant {
 
 impl Assistant {
     pub fn new(id: &str, name: &str, core: Core) -> Assistant {
-        Assistant { id: id.into(), name: name.into(), avatar: None, description: String::new(), greeting: String::new(), core, permission: Permission::Read, model: None, character: None, voice: None }
+        Assistant { id: id.into(), name: name.into(), avatar: None, description: String::new(), greeting: String::new(), core, model: None, character: None, voice: None }
     }
     /// 内置的助手：叫 Margin，设定空着（性格在基础提示词里）。已经存过的照存的读。
     pub fn builtin() -> Assistant { Assistant::new(BUILTIN, "Margin", Core::agent()) }
@@ -101,7 +91,7 @@ impl Assistant {
         });
         Some(Assistant {
             name: text(v, "name").unwrap_or_default(), avatar: opt("avatar"), description: text(v, "description").unwrap_or_default(), greeting: text(v, "greeting").unwrap_or_default(),
-            core, permission: Permission::parse(&text(v, "permission").unwrap_or_default()),
+            core,
             model, character: opt("character"), voice: opt("voice"), id,
         })
     }
@@ -109,7 +99,7 @@ impl Assistant {
     fn to_json(&self) -> Value {
         json!({
             "id": self.id, "name": self.name, "avatar": self.avatar, "description": self.description, "greeting": self.greeting,
-            "core": { "kind": self.core.kind, "config": self.core.config }, "permission": self.permission.id(),
+            "core": { "kind": self.core.kind, "config": self.core.config },
             "model": self.model.as_ref().map(|m| json!({ "provider": m.provider, "model": m.model, "name": m.name })),
             "character": self.character, "voice": self.voice,
         })

@@ -1,13 +1,13 @@
 //! 设置 › MarginAI › 助手（`fdl_ai::assistants`，存在全局库的 `assistants.json`，各空间共用）。
-//! 第一级是助手的列表（头像、名字、设定的第一行），最后一行「添加助手」；内置的 MarginAI 排最前。
+//! 第一级是助手的列表（头像、名字、设定的第一行），最后一行「添加助手」；内置的助手（默认叫 Margin）排最前。
 //! 点开一个：大头像（右下角换头像，借语音的「选择头像」页）、名称；设定和开场白（在系统文字页里改）；
-//! 核心（酒馆 / Agent，酒馆再选预设）、默认权限、模型（跟随全局，或借「选择模型」页选一个）、形象（图像的人物）、声线（语音角色）；
+//! 核心（酒馆 / Agent，酒馆再选预设）、模型（跟随全局，或借「选择模型」页选一个）、形象（图像的人物）、声线（语音角色）；
 //! 头像下面还有「从形象画一张」：照绑定的人物和当前画风画一张方图，先摆在大头像的位置，选用了才换上，不满意重画。
 //! 复制一份、删除（内置的删不了）。每改一处整份写回去。
 //! 设置 › 高级设置 里的「MarginAI 资料位置」也在这里：全局库放 iCloud 还是本机（`fdl_ai::global::set_place`）。
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
-use fdl_ai::assistants::{Assistant, Assistants, Core, Kind, Model, Permission};
+use fdl_ai::assistants::{Assistant, Assistants, Core, Kind, Model};
 use fdl_ai::global::{self, Place};
 use fdl_ai::tavern::library::{self, Settings};
 use gpui::{prelude::FluentBuilder, *};
@@ -19,8 +19,6 @@ const PLACE_LOCAL: &str = "marginai-place-local";
 const PLACE_ICLOUD: &str = "marginai-place-icloud";
 const CORE_TAVERN: &str = "marginai-core-tavern";
 const CORE_AGENT: &str = "marginai-core-agent";
-const READ: &str = "marginai-perm-read";
-const WRITE: &str = "marginai-perm-write";
 const MODEL_FOLLOW: &str = "marginai-model-follow";
 const MODEL_PICK: &str = "marginai-model-pick";
 const NO_CHARACTER: &str = "marginai-character-none";
@@ -336,11 +334,6 @@ pub fn detail(cx: &mut Context<Workspace>) -> AnyElement {
         let name = list.iter().find(|(id, _)| id == now).map_or_else(|| tr("找不到预设", "Preset missing").to_owned(), |(_, n)| n.clone());
         core.push(general::choice("marginai-preset-menu", tr("预设", "Preset"), name, list.iter().map(|(id, n)| menu::Item::new(key(PRESET, id), n.clone(), "", 0).checked(id == now)).collect()));
     }
-    let write = a.permission == Permission::Write;
-    let perm = |w: bool| if w { tr("可修改", "Can Edit") } else { tr("只读", "Read Only") };
-    core.push(general::choice("marginai-perm-menu", tr("默认权限", "Default Permission"), perm(write), vec![
-        menu::Item::new(READ, perm(false), "eye", 0).checked(!write), menu::Item::new(WRITE, perm(true), "pencil", 0).checked(write),
-    ]));
     let follow = tr("跟随全局", "Follow Global");
     let model = a.model.as_ref().map_or_else(|| follow.to_owned(), |m| super::text::slot_name(&Slot { provider: m.provider.clone(), model: m.model.clone(), name: m.name.clone(), effort: String::new() }));
     core.push(general::choice("marginai-model-menu", tr("模型", "Model"), model, vec![
@@ -382,7 +375,6 @@ pub fn menu_action(action: &str, w: &mut Workspace, cx: &mut Context<Workspace>)
         match action {
             PLACE_LOCAL | PLACE_ICLOUD => set_place(w, if action == PLACE_ICLOUD { Place::ICloud } else { Place::Local }, cx),
             CORE_TAVERN | CORE_AGENT => change_one(|a| a.core.set_kind(if action == CORE_TAVERN { Kind::Tavern } else { Kind::Agent })),
-            READ | WRITE => change_one(|a| a.permission = if action == WRITE { Permission::Write } else { Permission::Read }),
             MODEL_FOLLOW => change_one(|a| a.model = None),
             MODEL_PICK => {
                 let current = open_one().and_then(|a| a.model).map_or_else(Slot::default, |m| Slot { provider: m.provider, model: m.model, name: m.name, effort: String::new() });

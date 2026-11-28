@@ -8,8 +8,9 @@
 //! - 酒馆（`tavern`）：照酒馆预设拼一次请求，模型说完就完，不调工具；
 //! - Agent（`agent`）：ReAct 式循环，带只读的文档工具（`tools`：列文件夹、搜索、读文档、待办、反向链接、回收站），
 //!   自己决定读什么、读几轮。正文用 `fdl_core::dialect` 读出，块带短号；一次 run 的短号记在 `Shelf::refs`，各工具一致。
-//!   对话的权限是「可编辑」时还有写的工具（`write`：改正文、新建、移动、改名、删除、恢复），在主线程上照 `write::Host` 落到文档库里，
-//!   改了什么记进改动日志（`changes`），挂在那一轮回复上，可以回滚。
+//!   还有写的工具（`write`：改正文、新建、移动、改名、删除、恢复），在主线程上照 `write::Host` 落到文档库里，
+//!   改了什么记进改动日志（`changes`），挂在那一轮回复上，可以回滚。没有只读：难撤销的几样（`write::confirm`）核心先交出 `Act::Confirm`，
+//!   宿主问用户，同意了才执行，不同意（或者用户停了）就把「用户没同意」当结果交回模型。
 //!
 //! 每次都带上：空间的 `SPACE.md`、用的那个助手（名字和设定）、这句话附带的资源（`Resource`：文件夹、文档、文档里的几块）。
 //! 素材怎么填由核心自己定：酒馆把能塞的一次塞进去，Agent 只给个开头、要更多自己去读。
@@ -29,7 +30,7 @@ use fdl_core::dialect::Refs;
 use fdl_core::model::{Block, Document};
 use serde_json::Value;
 
-pub use crate::assistants::{Kind, Permission};
+pub use crate::assistants::Kind;
 pub use crate::tavern::assemble::Identity;
 pub use crate::tavern::preset::Role;
 
@@ -120,8 +121,6 @@ pub struct Shelf {
     pub attached: Vec<Attached>,
     /// 用户选的模型的显示名（填进基础提示词的 `{{model}}`）。
     pub model: String,
-    /// 助手能不能改文档：可编辑时才有写的工具（`write`）。
-    pub permission: Permission,
     /// 现在（unix 秒，0 是不知道）和设备的时区：IANA 名字（`Asia/Taipei`，不知道是空的）、现在离 UTC 几秒。
     /// 用户的每句话照它标上时间（`stamp`），系统提示词里不放时间，前缀才稳定。整段对话按现在的偏移算（夏令时前后的旧话会差一小时）。
     pub now: u64,
@@ -200,6 +199,8 @@ pub enum Act {
     Ask(Value),
     /// 执行这些工具（`tools::run`），结果交回 `Core::results`。
     Use(Vec<Call>),
+    /// 这一样要用户先点头（`write::confirm`）：给用户看 `summary`，答案交回 `Core::confirmed`。用户停了就当不同意。
+    Confirm { call: Call, summary: String },
     /// 说完了：最终的原文（存下来的样子）。
     Finish(String),
 }
@@ -213,9 +214,11 @@ pub trait Core: Send {
     /// 开始：拼第一份请求。
     fn begin(&mut self, input: &str, history: &[Turn], shelf: &Shelf) -> Act;
     /// 模型这一轮说完了。
-    fn reply(&mut self, reply: Reply) -> Act;
+    fn reply(&mut self, shelf: &Shelf, reply: Reply) -> Act;
     /// 工具的结果（和 `Act::Use` 的顺序一样）。
     fn results(&mut self, shelf: &Shelf, results: Vec<(Call, String)>) -> Act;
+    /// 用户对 `Act::Confirm` 的答案：同意了交出 `Act::Use` 执行它，不同意就跳过、接着往下。
+    fn confirmed(&mut self, shelf: &Shelf, call: Call, yes: bool) -> Act;
     /// 流式文字里已经稳了的前缀到哪（字节）：预览只成形这一段，免得半截的格式闪一下。
     fn settled(&self, raw: &str) -> usize;
     /// 原文变成存下来的样子和显示的块。`id` 给块编号用。

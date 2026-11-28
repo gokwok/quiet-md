@@ -48,11 +48,12 @@ fn drive(core: &mut dyn Core, shelf: &Shelf, input: &str, mut script: Vec<Reply>
     let mut act = core.begin(input, &[], shelf);
     loop {
         act = match act {
-            Act::Ask(body) => { asks.push(body); core.reply(script.pop().expect("剧本说完了还在要")) }
+            Act::Ask(body) => { asks.push(body); core.reply(shelf, script.pop().expect("剧本说完了还在要")) }
             Act::Use(calls) => {
                 let results = calls.into_iter().map(|c| { used.push(tools::label(shelf, &c)); let out = tools::run(shelf, &c); (c, out) }).collect();
                 core.results(shelf, results)
             }
+            Act::Confirm { call, .. } => panic!("只读的剧本里不该问：{}", call.name),
             Act::Finish(text) => return (text, asks, used),
         };
     }
@@ -72,7 +73,7 @@ fn agent_loops_through_tools() {
     assert_eq!(text, "本周完成了**导出**。");
     assert_eq!(used, ["搜索「导出」", "读取《周报》"]);
     assert_eq!(asks.len(), 3);
-    assert!(asks.iter().all(|a| a["tools"].as_array().is_some_and(|t| t.len() == 6)));
+    assert!(asks.iter().all(|a| a["tools"].as_array().is_some_and(|t| t.len() == 16)));
     // 最后一份请求里：系统、用户、助手调用、工具结果、助手调用、工具结果。
     let msgs = asks[2]["messages"].as_array().unwrap();
     let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
@@ -152,7 +153,7 @@ fn tavern_asks_once_with_material() {
 fn chat_round_trips() {
     let dir = std::env::temp_dir().join(format!("fdl-ai-chat-{}", std::process::id()));
     let mut c = chat::Chat::new("c1".into(), 5);
-    (c.assistant, c.core, c.permission) = (Some("helper".into()), Some(Kind::Tavern), Permission::Write);
+    (c.assistant, c.core) = (Some("helper".into()), Some(Kind::Tavern));
     let blocks = Resource::Blocks { doc: "a".into(), blocks: vec!["b1".into(), "b2".into()], text: "- 第一段\n- 第二段".into() };
     c.items.push(chat::Item { role: Role::Assistant, text: "你好，我是小书童。".into(), at: 5, ..Default::default() });
     c.items.push(chat::Item { role: Role::User, text: "总结一下这几段".into(), resources: vec![blocks.clone(), Resource::Folder { id: "f".into() }], at: 6, ..Default::default() });
@@ -178,11 +179,13 @@ fn chat_round_trips() {
 /// 旧格式：整段一个范围、选中的块记在 `picked`、一定写了核心。
 #[test]
 fn old_chats_still_load() {
-    let v: Value = serde_json::from_str(r#"{"id":"o","title":"","scope":{"kind":"blocks","id":"a","blocks":["x"]},"core":"agent","created":1,"picked":"- 选中",
+    let v: Value = serde_json::from_str(r#"{"id":"o","title":"","scope":{"kind":"blocks","id":"a","blocks":["x"]},"core":"agent","permission":"write","created":1,"picked":"- 选中",
         "items":[{"role":"user","text":"这段讲什么","at":2},{"role":"assistant","text":"讲的是……","at":3}]}"#).unwrap();
     let c = chat::Chat::read(&v).unwrap();
     assert_eq!(c.core, Some(Kind::Agent));
-    assert_eq!((c.assistant.as_deref(), c.permission), (None, Permission::Read));
+    assert_eq!(c.assistant.as_deref(), None);
+    // 旧版记的权限读进来不管，存回去就没了。
+    assert!(c.to_json().get("permission").is_none());
     assert_eq!(c.items[0].resources, [Resource::Blocks { doc: "a".into(), blocks: vec!["x".into()], text: "- 选中".into() }]);
     let space: Value = serde_json::from_str(r#"{"id":"s","scope":{"kind":"space"},"core":"tavern","items":[{"role":"user","text":"hi"}]}"#).unwrap();
     let c = chat::Chat::read(&space).unwrap();
@@ -345,7 +348,7 @@ fn agent_runs_read_tools_over_rounds() {
     let tasks = msgs[9]["content"].as_str().unwrap();
     assert!(tasks.contains("- [ ] [b") && tasks.contains("] 写下周计划"), "{tasks}");
     let sys = msgs[0]["content"].as_str().unwrap();
-    assert!(sys.contains("list_tasks") && sys.contains("block id") && sys.contains("read-only"));
+    assert!(sys.contains("list_tasks") && sys.contains("block id") && sys.contains("confirmation card") && !sys.contains("read-only"));
 }
 
 /// 系统提示词的几层照顺序：基础提示词（原文完整，占位符已换）、工具、设定和 SPACE.md、现场。用户写的 `{{…}}` 不换。

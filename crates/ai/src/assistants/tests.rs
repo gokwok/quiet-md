@@ -25,11 +25,13 @@ fn load_save_and_builtin() {
     assert_eq!(a.list.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["marginai", "muse"]);
     assert_eq!((a.list[0].name.as_str(), a.list[0].greeting.as_str()), ("我的 MarginAI", "你好"));
     let m = a.get("muse").unwrap().clone();
-    assert_eq!((m.core.kind(), m.core.rounds(), m.permission, m.voice.as_deref(), m.character.as_deref()), (Kind::Agent, 3, Permission::Write, Some("v1"), None));
+    assert_eq!((m.core.kind(), m.core.rounds(), m.voice.as_deref(), m.character.as_deref()), (Kind::Agent, 3, Some("v1"), None));
     assert_eq!(m.model.as_ref().map(|x| x.model.as_str()), Some("m"));
     a.save(&t).unwrap();
     let raw: Value = serde_json::from_slice(&std::fs::read(t.join(FILE)).unwrap()).unwrap();
     assert_eq!(raw["assistants"][1]["core"]["kind"], "dream");
+    // 旧的「默认权限」读进来不管，存回去就没了。
+    assert!(raw["assistants"][1].get("permission").is_none());
     assert_eq!(Assistants::load(&t), a);
 
     // 换核心：另一种的配置留着。
