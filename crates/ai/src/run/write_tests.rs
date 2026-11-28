@@ -568,6 +568,7 @@ fn run_with(lib: &mut Lib, shelf: &mut Shelf, log: &mut Changes, mut script: Vec
                 core.results(shelf, r)
             }
             Act::Confirm { call, summary } => { asked.push(summary); match answer { Some(yes) => core.confirmed(shelf, call, yes), None => return (None, asks, asked) } }
+            Act::Compact(_) => panic!("短对话不该压缩"),
             Act::Finish(t) => return (Some(t), asks, asked),
         };
     }

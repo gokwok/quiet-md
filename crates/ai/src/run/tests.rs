@@ -54,6 +54,7 @@ fn drive(core: &mut dyn Core, shelf: &Shelf, input: &str, mut script: Vec<Reply>
                 core.results(shelf, results)
             }
             Act::Confirm { call, .. } => panic!("只读的剧本里不该问：{}", call.name),
+            Act::Compact(_) => panic!("短对话不该压缩"),
             Act::Finish(text) => return (text, asks, used),
         };
     }
@@ -393,7 +394,7 @@ fn system_prompt_layers_in_order() {
     assert!(prompt::system(&Shelf { computer: true, ..s.clone() }).starts_with(base.trim_end()), "基础提示词在最前面、原文完整");
     let without: String = base.lines().filter(|l| !l.starts_with(prompt::COMPUTER_LINE)).map(|l| format!("{l}\n")).collect();
     assert!(sys.starts_with(without.trim_end()) && base.contains(prompt::COMPUTER_LINE) && !sys.contains(prompt::COMPUTER_LINE));
-    assert!(sys.contains("read_conversation, your computer, or margin-docs/") && !sys.contains("- computer [deferred"));
+    assert!(sys.contains("(such as your computer or margin-docs/) is not available yet") && !sys.contains("- computer [deferred"));
     assert!(prompt::BASE.contains("{{model}}") && prompt::BASE.starts_with("## Who You Are") && prompt::BASE.trim_end().ends_with("Do not emit any commentary text."));
     let at = |needle: &str| sys.find(needle).unwrap_or_else(|| panic!("没有「{needle}」"));
     let order = [at("## Commentary"), at("## Tools in This Conversation"), at("## Your Runtime Files"), at("Your name is 小书童."), at("### SOUL.md\n说话像老派"), at("### IDENTITY.md\n(empty)"), at("### USER.md\n我叫小周。"), at("### MEMORY.md\n(empty)"), at("### SPACE.md\nWhat the user wrote"), at("## Right Now"), at("《周报》(id: a). It begins")];
@@ -480,4 +481,73 @@ fn computer_namespace_only_when_configured() {
         Act::Use(calls) => assert_eq!(tools::label(&s, &calls[0]), "在电脑上运行 date"),
         _ => panic!("电脑工具交给宿主"),
     }
+}
+
+/// 一段 12 句的长对话：每句三百来字。
+fn long_talk() -> Vec<Turn> {
+    (0..12).map(|i| Turn { role: if i % 2 == 0 { Role::User } else { Role::Assistant }, text: format!("第{}句{}", i + 1, "长".repeat(300)), at: taipei(2026, 11, 20, 8, i) }).collect()
+}
+
+/// 压缩（假后端）：超了预算先交出总结请求（最早的一截，到某句用户的话之前），总结回来后请求里是系统提示词、总结、最近几轮；
+/// 总结记进对话，下次直接用不重算；重问拿掉了后面的就对不上；没总结成照整段发；再超了连上一段总结一起再总结。
+#[test]
+fn long_conversations_compact() {
+    let s = shelf();
+    let history = long_talk();
+    let mut core = agent::Agent::new(agent::ROUNDS).budget(3000);
+    let Act::Compact(p) = core.begin("接着说", &history, &s) else { panic!("该先压缩") };
+    let asked = p.body["messages"][1]["content"].as_str().unwrap();
+    assert!(asked.contains("Turns #1–#10:") && asked.contains("#1 [Fri 2026-11-20 08:00 Asia/Taipei] user: 第1句") && asked.contains("#10 ") && !asked.contains("#11 "));
+    assert!(p.body.get("tools").is_none() && p.done("  ").is_none());
+    let summary = p.done("前面聊了十句。").unwrap();
+    assert_eq!((summary.upto, summary.until), (10, history[9].at));
+    let Act::Ask(body) = core.compacted(&s, Some(summary.clone())) else { panic!() };
+    let msgs = body["messages"].as_array().unwrap();
+    let Act::Ask(plain) = agent::Agent::new(agent::ROUNDS).begin("接着说", &history[..2], &s) else { panic!() };
+    assert_eq!(msgs[0], plain["messages"][0], "系统提示词不变");
+    assert!(msgs[1]["role"] == "system" && msgs[1]["content"].as_str().unwrap().contains("Turns #1–#10") && msgs[1]["content"].as_str().unwrap().ends_with("前面聊了十句。"));
+    let rest: Vec<&str> = msgs[2..].iter().map(|m| m["content"].as_str().unwrap()).collect();
+    assert!(rest.len() == 3 && rest[0].contains("第11句") && rest[1].starts_with("第12句") && rest[2].ends_with("接着说"));
+    // 记进对话文件，读回来一样。
+    let mut c = chat::Chat::new("long".into(), 1);
+    c.summary = Some(summary.clone());
+    assert_eq!(chat::Chat::read(&c.to_json()).unwrap().summary, Some(summary.clone()));
+    // 第二次：带着记下的总结，不再压缩，请求里是总结加最近几轮。
+    let mut more = history.clone();
+    more.push(Turn { role: Role::User, text: "接着说".into(), at: taipei(2026, 11, 20, 9, 0) });
+    more.push(Turn { role: Role::Assistant, text: "好".into(), at: taipei(2026, 11, 20, 9, 1) });
+    let with = Shelf { summary: Some(summary.clone()), ..shelf() };
+    let Act::Ask(second) = agent::Agent::new(agent::ROUNDS).budget(3000).begin("还有呢", &more, &with) else { panic!("不该重算") };
+    let m = second["messages"].as_array().unwrap();
+    assert!(m.len() == 7 && m[1]["content"].as_str().unwrap().ends_with("前面聊了十句。") && m[2]["content"].as_str().unwrap().contains("第11句"));
+    // 重问拿掉了后面的几句：对不上了。
+    assert!(summary.fits(&history) && !summary.fits(&history[..9]) && !summary.fits(&long_talk().into_iter().map(|t| Turn { at: 1, ..t }).collect::<Vec<_>>()));
+    // 没总结成：整段原文照发。
+    let mut core = agent::Agent::new(agent::ROUNDS).budget(3000);
+    let Act::Compact(_) = core.begin("接着说", &history, &s) else { panic!() };
+    let Act::Ask(full) = core.compacted(&s, None) else { panic!() };
+    assert_eq!(full["messages"].as_array().unwrap().len(), 14);
+    // 又长了：上一段总结和新的一截一起再总结。
+    let mut longer = history.clone();
+    longer.extend(long_talk().into_iter().map(|t| Turn { at: t.at + 86_400, ..t }));
+    let Act::Compact(again) = agent::Agent::new(agent::ROUNDS).budget(3000).begin("再说", &longer, &with) else { panic!("该再压缩") };
+    let asked = again.body["messages"][1]["content"].as_str().unwrap();
+    assert!(asked.contains("Earlier summary (turns #1–#10):\n前面聊了十句。") && asked.contains("Turns #11–#22:") && !asked.contains("#1 "));
+    assert_eq!(again.done("又聊了一些").unwrap().upto, 22);
+    // 短的不压。
+    assert!(compact::plan(&s, &history[..4], None, "嗯", compact::BUDGET).is_none());
+}
+
+/// 往前翻这段对话的原文：默认从最新的往前一页，带编号和时间，接着往前翻说从哪儿接。
+#[test]
+fn read_conversation_pages_back() {
+    let s = Shelf { conversation: Arc::new(long_talk()), ..shelf() };
+    let r = tool(&s, "read_conversation", "{}");
+    assert!(r.starts_with("这段对话的 #3–#12（共 12 句）") && r.contains("#12 [Fri 2026-11-20 08:11 Asia/Taipei] assistant: 第12句") && r.contains("#3 [Fri 2026-11-20 08:02 Asia/Taipei] user: 第3句") && r.contains("before=3"));
+    let r = tool(&s, "read_conversation", r#"{"before":3,"limit":5}"#);
+    assert!(r.starts_with("这段对话的 #1–#2") && !r.contains("更早的"));
+    assert!(tool(&s, "read_conversation", r#"{"before":1}"#).contains("前面没有了"));
+    assert_eq!(tool(&shelf(), "read_conversation", "{}"), "这段对话之前还没有别的话。");
+    assert_eq!(tools::label(&s, &call("r", "read_conversation", "{}")), "翻看前面的对话");
+    assert_eq!(deferred::namespace_of("read_conversation"), "memory");
 }

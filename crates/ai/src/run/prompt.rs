@@ -34,9 +34,7 @@ pub const COMPUTER_LINE: &str = "- Your computer:";
 /// 第 2 层：工具（读的、写的都有；难撤销的几样由应用先问用户）。
 pub const TOOLS: &str = "## Tools in This Conversation\n\
         Only the tools in this request's tool list exist right now, plus the deferred namespaces listed at the end of this section \
-        (call load_tools to get their tools). Anything else these instructions mention that is in neither \
-        (such as read_conversation{computer} or margin-docs/) is not available yet: \
-        don't claim to use it, and tell the user plainly when a task needs it.\n\n\
+        (call load_tools to get their tools).{missing}\n\n\
         To look around the space: list_folder (folders and an overview of the space), search (find documents, or search inside one), \
         read_document (read a document, or SPACE.md), list_tasks (tasks and reminders), backlinks (who links to a document), list_trash (recently deleted). \
         When you need what is in a document, look it up and read it first; never make up content the documents don't have. \
@@ -49,7 +47,8 @@ pub const TOOLS: &str = "## Tools in This Conversation\n\
         Runtime files (SPACE.md, SOUL.md, IDENTITY.md, USER.md, MEMORY.md) are plain text: read one with read_file and change it with edit_file \
         (replace the whole file, swap words, or append a line). Your name and avatar are set in the app, not in IDENTITY.md. \
         To remember something, append one line to MEMORY.md with edit_file; to recall, load the memory namespace and use memory_search, \
-        which searches MEMORY.md and your earlier conversations with the user in this space.\n\n\
+        which searches MEMORY.md and your earlier conversations with the user in this space. read_conversation (also in the memory namespace) \
+        pages back through this conversation's original turns, including the ones compacted into a summary.\n\n\
         Moving documents or folders to the trash, and deleting five or more blocks in one update_blocks call, first show the user a confirmation card. \
         Just make the call; the app asks for you. If the user declines, the result says so: leave it undone and don't try another way around it.\n\n\
         When the user asks for a picture, use generate_image: write the prompt as English tags, pass me=true when you draw yourself, \
@@ -67,7 +66,12 @@ fn section(name: &str, text: &str, cap: usize, about: &str) -> String {
 
 /// 第 2 层整段：说明，加上几组工具（延迟加载的标出来）。
 pub fn tools(shelf: &Shelf) -> String {
-    let mut s = TOOLS.replace("{computer}", if shelf.computer { "," } else { ", your computer," });
+    // 基础提示词里提到、这次还没有的（没配电脑时的电脑、还没做的 margin-docs/）：说清楚用不了。
+    let missing: Vec<&str> = [(!shelf.computer).then_some("your computer"), Some("margin-docs/")].into_iter().flatten().collect();
+    let missing = if missing.is_empty() { String::new() } else {
+        format!(" Anything else these instructions mention that is in neither (such as {}) is not available yet: don't claim to use it, and tell the user plainly when a task needs it.", missing.join(" or "))
+    };
+    let mut s = TOOLS.replace("{missing}", &missing);
     if shelf.computer { s += "\nYour computer is a remote Linux sandbox: load the computer namespace, then run commands with computer_exec and move files with computer_read_file and computer_write_file. Each conversation has its own working directory there; relative paths start from it. Command output is cut to its beginning and end when long.\n"; }
     format!("{s}\nTool namespaces:\n{}", super::deferred::listing(shelf))
 }

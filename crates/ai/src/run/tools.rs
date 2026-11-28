@@ -7,7 +7,8 @@
 //! - `list_tasks`：待办和行内提醒；`backlinks`：哪些文档 @ 了这篇；`list_trash`：最近删除；
 //! - `read_file`：读一份运行时文件（`FILES`：`SPACE.md` 和助手的几份，`crate::files`）的原文，改用写的 `edit_file`；
 //! - `memory_search`：在 `MEMORY.md` 和这个助手以前的对话（`Shelf::past`）里按关键词找，没有向量库：
-//!   关键词按空白拆开（中文不拆），命中的越多越靠前，一样多的新的在前。
+//!   关键词按空白拆开（中文不拆），命中的越多越靠前，一样多的新的在前；
+//! - `read_conversation`：往前翻这一段对话的原文（`Shelf::conversation`，压缩掉的也在，`compact`），每句带编号和时间。
 //!
 //! 块短号一次 run 里共用一份（`Shelf::refs`），哪个工具报的都一样。结果是给模型看的纯文字，太长就分页或截；
 //! 出错也是一句话，说清楚怎么改。界面上每次调用显示成一步（`label`）。
@@ -82,6 +83,10 @@ pub fn defs() -> Value {
             json!({ "type": "object", "properties": {
                 "query": s("关键词，几个用空格隔开"),
                 "limit": n("最多几条，默认 10，最多 30") }, "required": ["query"] })),
+        f("read_conversation", "往前翻这一段对话的原文（压缩成总结的那些也在）。每句带编号 #n 和时间；要找最初的要求、说定的事、更正和解释时用，一页不够就接着往前翻。",
+            json!({ "type": "object", "properties": {
+                "before": n("从第几句之前往前读（#n 的 n），默认从最新的往前"),
+                "limit": n("最多几句，默认 10，最多 30") } })),
     ])
 }
 
@@ -126,6 +131,7 @@ pub fn label(shelf: &Shelf, call: &Call) -> String {
         "list_trash" => "查看最近删除".into(),
         "read_file" => format!("读取 {}", file_arg(&a).unwrap_or("文件")),
         "memory_search" => format!("回想「{}」", clip(&arg_str(&a, "query"), 20)),
+        "read_conversation" => "翻看前面的对话".into(),
         other if super::write::is_write(other) => super::write::label(shelf, call),
         other if crate::computer::is_computer(other) => crate::computer::label(call),
         other => other.to_owned(),
@@ -144,9 +150,10 @@ pub fn run(shelf: &Shelf, call: &Call) -> String {
         "list_trash" => list_trash(shelf, &a),
         "read_file" => read_file(shelf, &a),
         "memory_search" => memory_search(shelf, &a),
+        "read_conversation" => read_conversation(shelf, &a),
         // 写的由宿主在主线程上做（`write::run`），走到这里是宿主漏了。
         other if super::write::is_write(other) || crate::computer::is_computer(other) => Err(format!("{other} 这次没能执行。")),
-        other => Err(format!("没有叫 {other} 的工具。能用的是 list_folder、search、read_document、list_tasks、backlinks、list_trash、read_file、memory_search，还有写的 {}。", super::write::NAMES.join("、"))),
+        other => Err(format!("没有叫 {other} 的工具。能用的是 list_folder、search、read_document、list_tasks、backlinks、list_trash、read_file、memory_search、read_conversation，还有写的 {}。", super::write::NAMES.join("、"))),
     };
     out.unwrap_or_else(|e| format!("错误：{e}"))
 }
@@ -510,5 +517,30 @@ fn memory_search(shelf: &Shelf, a: &Value) -> Result<String, String> {
     let mut s = format!("找到 {total} 处「{q}」：\n");
     for (_, _, line) in found.into_iter().take(limit) { s += &line; s.push('\n'); }
     if total > limit { s += &format!("（只列了前 {limit} 处，换个更具体的关键词再找。）\n"); }
+    Ok(s)
+}
+
+/// 一页最多几个字（每句另外最多 `TURN_PAGE` 字）。
+const TALK_PAGE: usize = 8000;
+const TURN_PAGE: usize = 2000;
+
+fn read_conversation(shelf: &Shelf, a: &Value) -> Out {
+    let all = &shelf.conversation;
+    if all.is_empty() { return Ok("这段对话之前还没有别的话。".into()); }
+    let end = arg_num(a, "before").map_or(all.len(), |b| b.saturating_sub(1).min(all.len()));
+    if end == 0 { return Ok("#1 是这段对话的第一句，前面没有了。".into()); }
+    let limit = arg_num(a, "limit").unwrap_or(10).clamp(1, ITEMS);
+    // 从 end 往前取，到够数或够一页为止，再照顺序列出来。
+    let (mut lines, mut size, mut start) = (vec![], 0, end);
+    while start > 0 && lines.len() < limit {
+        let l = super::compact::line(shelf, start - 1, &all[start - 1], TURN_PAGE);
+        size += l.chars().count();
+        if size > TALK_PAGE && !lines.is_empty() { break; }
+        lines.push(l);
+        start -= 1;
+    }
+    lines.reverse();
+    let mut s = format!("这段对话的 #{}–#{}（共 {} 句）：\n\n{}\n", start + 1, end, all.len(), lines.join("\n\n"));
+    if start > 0 { s += &format!("\n更早的：read_conversation(before={})。\n", start + 1); }
     Ok(s)
 }

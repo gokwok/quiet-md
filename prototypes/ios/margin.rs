@@ -16,6 +16,8 @@
 //! 读的工具在运行时上照快照做；写的工具带着快照交回主线程（`Up::Write`），照 `margin_write.rs` 落到编辑器和文档库里，
 //! 带着刷新过的快照回去。改了什么记在这一轮回复上（`run::changes`），回复下面是「改了 N 篇 · 回滚」；
 //! 回滚前要是有哪篇之后又被手动改过，先用系统提示框问一次。
+//! Agent 发现之前的对话太长（`run::compact`）时先交出 `Act::Compact`：这一轮先多一步「整理前面的对话」，同一个模型总结最早的一截，
+//! 总结记进对话（`Up::Summary`），没成就照整段发。
 //! 对话记录（连同改动日志）存在空间的 `assistant/chats/`（`run::chat`）。回复可以拷贝。
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, path::PathBuf, time::{Duration, Instant}};
 
@@ -355,7 +357,8 @@ fn picked(d: &crate::model::Document, ids: &[String]) -> String {
 
 /// 网络那头交回来的。
 /// `Write`：一次写的调用交给主线程做，带着快照过去、带着刷新过的快照和结果回来。`Confirm`：要用户点头，答案从 `reply` 回去。
-enum Up { Thinking, Step(String), Preview { stored: String, blocks: Vec<Block> }, Done { stored: String, blocks: Vec<Block> }, Failed(String), Write { shelf: Shelf, call: Call, reply: oneshot::Sender<(Shelf, String)> }, Confirm { summary: String, reply: oneshot::Sender<bool> } }
+/// `Summary`：前面的对话压缩成的总结，记进对话文件。
+enum Up { Thinking, Step(String), Summary(run::compact::Summary), Preview { stored: String, blocks: Vec<Block> }, Done { stored: String, blocks: Vec<Block> }, Failed(String), Write { shelf: Shelf, call: Call, reply: oneshot::Sender<(Shelf, String)> }, Confirm { summary: String, reply: oneshot::Sender<bool> } }
 
 fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     let input = input.trim().to_owned();
@@ -374,6 +377,9 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     let mut history = c.history();
     // 开场白这次才记进对话：第一次请求里也要有它。
     if c.items.is_empty() && !a.greeting.trim().is_empty() { history.insert(0, run::Turn { role: Role::Assistant, text: a.greeting.trim().to_owned(), at: c.created }); }
+    // 往前翻原文（`read_conversation`）和记着的总结（太长时压缩成的，`compact`）。
+    shelf.conversation = std::sync::Arc::new(history.clone());
+    shelf.summary = c.summary.clone();
     let seed = fdl_core::time::now_ms();
     let core: Box<dyn Core> = match core_of(&c, &a) {
         Kind::Agent => Box::new(run::agent::Agent::new(a.core.rounds())),
@@ -468,6 +474,25 @@ async fn drive(mut core: Box<dyn Core>, mut shelf: Shelf, input: String, history
                 }
                 core.results(&shelf, results)
             }
+            Act::Compact(pending) => {
+                // 前面的对话太长：先让模型总结最早的一截（不预览、不给工具）；没成就这次照整段发。
+                if !send(Up::Step(tr("整理前面的对话", "Condensing the earlier conversation").into())) { return; }
+                let mut body = pending.body.clone();
+                body["model"] = model.clone().into();
+                let mut stream = assistant::llm::complete(base.clone(), key.clone(), body);
+                let mut text = Some(String::new());
+                while let Some(e) = stream.next().await {
+                    match e {
+                        Event::Text(t) => if let Some(x) = text.as_mut() { x.push_str(&t) },
+                        Event::Failed(e) => { log::warn!("Compaction failed: {e}"); text = None; break }
+                        Event::Done => break,
+                        _ => {}
+                    }
+                }
+                let summary = text.and_then(|t| pending.done(&t));
+                if let Some(s) = &summary && !send(Up::Summary(s.clone())) { return; }
+                core.compacted(&shelf, summary)
+            }
             Act::Finish(text) => {
                 let s = core.shape(&text, &id, false);
                 let _ = send(if s.blocks.is_empty() && s.stored.trim().is_empty() { Up::Failed(tr("模型没有写出内容", "The model returned nothing").into()) } else { Up::Done { stored: s.stored, blocks: s.blocks } });
@@ -482,6 +507,7 @@ fn apply(p: &mut Page, u: Up) {
     match u {
         Up::Thinking => {}
         Up::Step(s) => live.steps.push(s),
+        Up::Summary(s) => { p.chat.summary = Some(s); let _ = chat::save(&dir(), &p.chat); }
         Up::Preview { stored, blocks } => { live.stored = stored; live.blocks = blocks; }
         Up::Done { stored, blocks } => {
             let live = p.live.take().unwrap();

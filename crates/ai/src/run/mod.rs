@@ -18,6 +18,7 @@
 pub mod agent;
 pub mod changes;
 pub mod chat;
+pub mod compact;
 pub mod deferred;
 pub mod prompt;
 pub mod tavern;
@@ -118,6 +119,10 @@ pub struct Shelf {
     pub computer: bool,
     /// 这个助手在这个空间里以前的对话（不含这一段），最近的在前；`memory_search` 在里面找。
     pub past: Vec<Past>,
+    /// 这一段对话之前说过的（和交给核心的 `history` 一样，`#` 从 1 起），`read_conversation` 往前翻原文用。
+    pub conversation: Arc<Vec<Turn>>,
+    /// 这一段记着的总结（`compact`）：对得上 `history` 的才用。
+    pub summary: Option<compact::Summary>,
     pub docs: Vec<Doc>,
     pub folders: Vec<Folder>,
     /// 最近删除，新删的在前。
@@ -214,6 +219,8 @@ pub enum Act {
     Use(Vec<Call>),
     /// 这一样要用户先点头（`write::confirm`）：给用户看 `summary`，答案交回 `Core::confirmed`。用户停了就当不同意。
     Confirm { call: Call, summary: String },
+    /// 之前的对话太长：先把这个总结请求发给模型（不预览、不给工具），收齐的文字照 `Pending::done` 做成总结记进对话，再交回 `Core::compacted`。
+    Compact(compact::Pending),
     /// 说完了：最终的原文（存下来的样子）。
     Finish(String),
 }
@@ -232,6 +239,8 @@ pub trait Core: Send {
     fn results(&mut self, shelf: &Shelf, results: Vec<(Call, String)>) -> Act;
     /// 用户对 `Act::Confirm` 的答案：同意了交出 `Act::Use` 执行它，不同意就跳过、接着往下。
     fn confirmed(&mut self, shelf: &Shelf, call: Call, yes: bool) -> Act;
+    /// `Act::Compact` 的结果：总结成了是 `Some`（宿主已经记下），没成是 `None`（这次不压缩）。不交出 `Act::Compact` 的核心用不着。
+    fn compacted(&mut self, _shelf: &Shelf, _summary: Option<compact::Summary>) -> Act { Act::Finish(String::new()) }
     /// 流式文字里已经稳了的前缀到哪（字节）：预览只成形这一段，免得半截的格式闪一下。
     fn settled(&self, raw: &str) -> usize;
     /// 原文变成存下来的样子和显示的块。`id` 给块编号用。

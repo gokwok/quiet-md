@@ -5,6 +5,8 @@
 //! `load_tools` 核心自己答（`deferred`），不交给宿主；都有了结果（不同意的结果是 `write::DECLINED`）才照原来的顺序交回模型、问下一轮。
 //! 给模型的工具照 `deferred::offered`：延迟加载的组加载过才给完整定义，加载过的这次 run 一直在。
 //!
+//! 之前的对话太长时先压缩（`compact`）：交出 `Act::Compact`，总结回来（`compacted`）再拼第一份请求；总结在系统提示词后面单独一条，后面接没总结的原文。
+//!
 //! 系统提示词照 `prompt` 拼：基础提示词、工具段、助手设定和 `SPACE.md`、现场（空间概况和这句话附带的资源，只给个开头、要更多自己去读）。
 //!
 //! 输出按 Markdown 成形（和粘贴 Markdown 同一套）。
@@ -15,16 +17,33 @@ use std::collections::VecDeque;
 
 use std::collections::BTreeSet;
 
-use super::{Act, Call, Core, Reply, Role, Shaped, Shelf, Turn, deferred, prompt, write};
+use super::{Act, Call, Core, Reply, Role, Shaped, Shelf, Turn, compact, deferred, prompt, write};
 
 /// 默认最多几轮工具调用。
 pub const ROUNDS: usize = 8;
 
-/// `queue`：这一轮还没做的调用；`done`：做完的（照顺序）；`loaded`：这次 run 加载过的几组工具。
-pub struct Agent { limit: usize, messages: Vec<Value>, rounds: usize, queue: VecDeque<Call>, done: Vec<(Call, String)>, loaded: BTreeSet<String> }
+/// `queue`：这一轮还没做的调用；`done`：做完的（照顺序）；`loaded`：这次 run 加载过的几组工具；
+/// `budget`：之前的对话超过多少 token 就压缩（`compact::BUDGET`）；`waiting`：等总结时先记着的这句话和之前的对话。
+pub struct Agent { limit: usize, messages: Vec<Value>, rounds: usize, queue: VecDeque<Call>, done: Vec<(Call, String)>, loaded: BTreeSet<String>, budget: usize, waiting: Option<(String, Vec<Turn>)> }
 
 impl Agent {
-    pub fn new(limit: usize) -> Agent { Agent { limit: limit.max(1), messages: vec![], rounds: 0, queue: VecDeque::new(), done: vec![], loaded: BTreeSet::new() } }
+    pub fn new(limit: usize) -> Agent { Agent { limit: limit.max(1), messages: vec![], rounds: 0, queue: VecDeque::new(), done: vec![], loaded: BTreeSet::new(), budget: compact::BUDGET, waiting: None } }
+    /// 换一个压缩预算（token）。
+    pub fn budget(mut self, n: usize) -> Agent { self.budget = n.max(1); self }
+
+    /// 拼第一份请求：系统提示词、总结（有的话）、没总结的原文、这句话。
+    fn start(&mut self, input: &str, history: &[Turn], summary: Option<&compact::Summary>, shelf: &Shelf) -> Act {
+        self.messages = vec![json!({ "role": "system", "content": prompt::system(shelf) })];
+        if let Some(s) = summary { self.messages.push(compact::message(s)); }
+        // 用户的每句话前面标上当时的时间（历史里的用各自的），系统提示词里就不用放「现在」。
+        let tagged = |text: &str, at: u64| match shelf.stamp(at) { t if t.is_empty() => text.to_owned(), t => format!("{t} {text}") };
+        for t in &history[summary.map_or(0, |s| s.upto)..] {
+            let (role, content) = match t.role { Role::User => ("user", tagged(&t.text, t.at)), Role::Assistant => ("assistant", t.text.clone()), Role::System => ("system", t.text.clone()) };
+            self.messages.push(json!({ "role": role, "content": content }));
+        }
+        self.messages.push(json!({ "role": "user", "content": tagged(input, shelf.now) }));
+        Act::Ask(self.body(shelf))
+    }
 
     /// 这一轮接着做什么：排头要问用户就问；不然把到下一个要问的为止的那几样一起交出去；都做完了交回模型。
     fn next(&mut self, shelf: &Shelf) -> Act {
@@ -54,16 +73,20 @@ pub(super) fn title(t: &str) -> &str { if t.trim().is_empty() { "无标题" } el
 
 impl Core for Agent {
     fn begin(&mut self, input: &str, history: &[Turn], shelf: &Shelf) -> Act {
-        self.messages = vec![json!({ "role": "system", "content": prompt::system(shelf) })];
-        // 用户的每句话前面标上当时的时间（历史里的用各自的），系统提示词里就不用放「现在」。
-        let tagged = |text: &str, at: u64| match shelf.stamp(at) { t if t.is_empty() => text.to_owned(), t => format!("{t} {text}") };
-        for t in history {
-            let (role, content) = match t.role { Role::User => ("user", tagged(&t.text, t.at)), Role::Assistant => ("assistant", t.text.clone()), Role::System => ("system", t.text.clone()) };
-            self.messages.push(json!({ "role": role, "content": content }));
+        (self.rounds, self.queue, self.done, self.loaded, self.waiting) = (0, VecDeque::new(), vec![], BTreeSet::new(), None);
+        let summary = shelf.summary.as_ref().filter(|s| s.fits(history));
+        if let Some(p) = compact::plan(shelf, history, summary, input, self.budget) {
+            self.waiting = Some((input.to_owned(), history.to_vec()));
+            return Act::Compact(p);
         }
-        self.messages.push(json!({ "role": "user", "content": tagged(input, shelf.now) }));
-        (self.rounds, self.queue, self.done, self.loaded) = (0, VecDeque::new(), vec![], BTreeSet::new());
-        Act::Ask(self.body(shelf))
+        self.start(input, history, summary, shelf)
+    }
+
+    fn compacted(&mut self, shelf: &Shelf, summary: Option<compact::Summary>) -> Act {
+        let (input, history) = self.waiting.take().unwrap_or_default();
+        // 没总结成：还用记着的那段（对得上的话），不然整段原文照发。
+        let summary = summary.filter(|s| s.fits(&history)).or_else(|| shelf.summary.clone().filter(|s| s.fits(&history)));
+        self.start(&input, &history, summary.as_ref(), shelf)
     }
 
     fn reply(&mut self, shelf: &Shelf, reply: Reply) -> Act {

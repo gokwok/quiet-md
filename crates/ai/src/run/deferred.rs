@@ -1,7 +1,7 @@
 //! 工具的命名空间和延迟加载（`load_tools`）。工具分成几组：
 //! - `space`：空间里的文档、文件夹、待办和最近删除（读的 `tools`、写的 `write`），总是给全；
 //! - `files`：运行时文件（`read_file`、`edit_file`），总是给全；
-//! - `memory`：回想（`memory_search`），延迟加载；
+//! - `memory`：回想（`memory_search`、往前翻这段对话的 `read_conversation`），延迟加载；
 //! - `computer`：自己的电脑（远程沙箱），延迟加载；没配电脑的不出现（`Shelf::computer`）。
 //!
 //! 延迟加载的组在工具段里只列名字和一行说明，标 `[deferred: use load_tools to load full schema]`，`tools` 里没有它的定义；
@@ -17,12 +17,12 @@ use super::{Shelf, tools, write};
 pub struct Namespace { pub name: &'static str, pub about: &'static str, pub deferred: bool }
 
 pub const LOAD: &str = "load_tools";
-pub const MEMORY_TOOLS: [&str; 1] = ["memory_search"];
+pub const MEMORY_TOOLS: [&str; 2] = ["memory_search", "read_conversation"];
 pub const FILE_TOOLS: [&str; 2] = ["read_file", "edit_file"];
 
 pub const SPACE: Namespace = Namespace { name: "space", about: "documents, folders, tasks, reminders and the trash in this space", deferred: false };
 pub const FILES: Namespace = Namespace { name: "files", about: "your runtime files: read_file, edit_file", deferred: false };
-pub const MEMORY: Namespace = Namespace { name: "memory", about: "memory_search: search MEMORY.md and your earlier conversations with the user", deferred: true };
+pub const MEMORY: Namespace = Namespace { name: "memory", about: "memory_search: search MEMORY.md and your earlier conversations with the user; read_conversation: page back through this conversation's original turns", deferred: true };
 pub const COMPUTER: Namespace = Namespace { name: "computer", about: "your computer, a remote Linux sandbox: computer_exec, computer_read_file, computer_write_file", deferred: true };
 
 /// 这次有的几组（照顺序）；没配电脑没有 `computer`。
