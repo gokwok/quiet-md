@@ -7,6 +7,7 @@
 //! 助手（MarginAI）的一次 run 由可换的核心驱动（`run`）：酒馆核心一次请求，Agent 核心带文档工具循环。
 
 pub mod assistants;
+pub mod computer;
 pub mod files;
 pub mod global;
 pub mod run;

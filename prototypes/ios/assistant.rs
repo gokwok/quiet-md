@@ -15,6 +15,8 @@ pub mod preview;
 pub mod text;
 #[path = "assistant_llm.rs"]
 pub mod llm;
+#[path = "assistant_computer.rs"]
+pub mod computer;
 #[path = "assistant_writing.rs"]
 pub mod writing;
 #[path = "assistant_sheet.rs"]
@@ -59,7 +61,7 @@ pub fn opened(page: Page, cx: &mut Context<Workspace>) {
         // 空间设置的「默认助手」菜单列的也是这些助手。
         Page::Library => list::opened(),
         Page::AssistantImage | Page::AssistantStyle | Page::AssistantPerson => { image::opened(); prompts::opened(); }
-        Page::AssistantText | Page::AssistantModels | Page::AssistantProvider => text::opened(page, cx),
+        Page::AssistantText | Page::AssistantModels | Page::AssistantProvider => { if page == Page::AssistantText { computer::opened(); } text::opened(page, cx) }
         Page::AssistantWriting | Page::AssistantPreset | Page::AssistantEntries | Page::AssistantEntry | Page::AssistantRegexes | Page::AssistantRegex | Page::AssistantCard => writing::opened(page, cx),
         _ => {}
     }

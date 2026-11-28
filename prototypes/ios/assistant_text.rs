@@ -1,7 +1,8 @@
 //! 设置 › MarginAI › 模型（原来叫「文本」）：OpenAI 兼容的文本模型。
 //! 「服务商」可以有好几个，各有接口地址，API Key 按服务商分开存在钥匙串里；「主模型」（能力优先）和「快速模型」（速度优先）
 //! 各指向某个服务商的某个模型，两个可以来自不同的服务商。模型列表向各家服务要（`assistant_llm.rs`）。
-//! 版式照语音页：上面两张并排的模型卡片，下面是服务商列表（每家一颗柔光球）和推理强度，最后可以给两个模型各发一句 ping 看通不通。
+//! 版式照语音页：上面两张并排的模型卡片，下面是服务商列表（每家一颗柔光球）和推理强度，可以给两个模型各发一句 ping 看通不通；
+//! 最下面是助手的「电脑」（`assistant_computer.rs`）。
 use std::{cell::{Cell, RefCell}, collections::HashMap, time::Instant};
 
 use gpui::{prelude::FluentBuilder, *};
@@ -204,7 +205,7 @@ pub fn page(cx: &mut Context<Workspace>) -> AnyElement {
     if (0..2).any(|i| { let s = slot(&p, i); !s.model.is_empty() && p.text_providers.iter().any(|pr| pr.id == s.provider) }) {
         body = body.child(general::titled(Some(tr("测试", "Test")), test_rows(&p, cx)));
     }
-    body.into_any_element()
+    body.child(super::computer::section(cx)).into_any_element()
 }
 
 /// 一个模型位置的卡片（照语音模型卡片）：左上角是位置，中间模型名，底下服务商的光球和名字。没选的时候中间写「选择模型」。

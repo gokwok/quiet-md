@@ -23,19 +23,25 @@ pub const FILE_TOOLS: [&str; 2] = ["read_file", "edit_file"];
 pub const SPACE: Namespace = Namespace { name: "space", about: "documents, folders, tasks, reminders and the trash in this space", deferred: false };
 pub const FILES: Namespace = Namespace { name: "files", about: "your runtime files: read_file, edit_file", deferred: false };
 pub const MEMORY: Namespace = Namespace { name: "memory", about: "memory_search: search MEMORY.md and your earlier conversations with the user", deferred: true };
+pub const COMPUTER: Namespace = Namespace { name: "computer", about: "your computer, a remote Linux sandbox: computer_exec, computer_read_file, computer_write_file", deferred: true };
 
-/// 这次有的几组（照顺序）。
-pub fn namespaces(_shelf: &Shelf) -> Vec<Namespace> { vec![SPACE, FILES, MEMORY] }
+/// 这次有的几组（照顺序）；没配电脑没有 `computer`。
+pub fn namespaces(shelf: &Shelf) -> Vec<Namespace> {
+    let mut v = vec![SPACE, FILES, MEMORY];
+    if shelf.computer { v.push(COMPUTER); }
+    v
+}
 
 /// 一样工具在哪一组。
 pub fn namespace_of(name: &str) -> &'static str {
-    if MEMORY_TOOLS.contains(&name) { MEMORY.name } else if FILE_TOOLS.contains(&name) { FILES.name } else { SPACE.name }
+    if MEMORY_TOOLS.contains(&name) { MEMORY.name } else if FILE_TOOLS.contains(&name) { FILES.name } else if crate::computer::is_computer(name) { COMPUTER.name } else { SPACE.name }
 }
 
-/// 所有工具的完整定义（读的、写的），不管给不给。
+/// 所有工具的完整定义（读的、写的、电脑的），不管给不给。
 fn all() -> Vec<Value> {
     let mut v = tools::defs().as_array().cloned().unwrap_or_default();
     v.extend(write::defs().as_array().cloned().unwrap_or_default());
+    v.extend(crate::computer::defs().as_array().cloned().unwrap_or_default());
     v
 }
 fn name(def: &Value) -> &str { def["function"]["name"].as_str().unwrap_or_default() }

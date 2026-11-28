@@ -23,14 +23,19 @@ pub const MEMORY: usize = 4000;
 /// 第 1 层：基础提示词，填好名字和模型。
 pub fn base(shelf: &Shelf) -> String {
     let model = if shelf.model.trim().is_empty() { "an AI model" } else { shelf.model.trim() };
-    BASE.replace("{{name}}", shelf.name()).replace("{{model}}", model)
+    let base = BASE.replace("{{name}}", shelf.name()).replace("{{model}}", model);
+    if shelf.computer { return base; }
+    // 没配电脑：环境里那一行去掉（别处提到电脑的话留着，工具段会说它这次用不了）。
+    base.lines().filter(|l| !l.starts_with(COMPUTER_LINE)).map(|l| format!("{l}\n")).collect()
 }
+/// 基础提示词「Your Environment」里讲电脑的那一行的开头。
+pub const COMPUTER_LINE: &str = "- Your computer:";
 
 /// 第 2 层：工具（读的、写的都有；难撤销的几样由应用先问用户）。
 pub const TOOLS: &str = "## Tools in This Conversation\n\
         Only the tools in this request's tool list exist right now, plus the deferred namespaces listed at the end of this section \
         (call load_tools to get their tools). Anything else these instructions mention that is in neither \
-        (such as read_conversation, your computer, or margin-docs/) is not available yet: \
+        (such as read_conversation{computer} or margin-docs/) is not available yet: \
         don't claim to use it, and tell the user plainly when a task needs it.\n\n\
         To look around the space: list_folder (folders and an overview of the space), search (find documents, or search inside one), \
         read_document (read a document, or SPACE.md), list_tasks (tasks and reminders), backlinks (who links to a document), list_trash (recently deleted). \
@@ -61,7 +66,11 @@ fn section(name: &str, text: &str, cap: usize, about: &str) -> String {
 }
 
 /// 第 2 层整段：说明，加上几组工具（延迟加载的标出来）。
-pub fn tools(shelf: &Shelf) -> String { format!("{TOOLS}\nTool namespaces:\n{}", super::deferred::listing(shelf)) }
+pub fn tools(shelf: &Shelf) -> String {
+    let mut s = TOOLS.replace("{computer}", if shelf.computer { "," } else { ", your computer," });
+    if shelf.computer { s += "\nYour computer is a remote Linux sandbox: load the computer namespace, then run commands with computer_exec and move files with computer_read_file and computer_write_file. Each conversation has its own working directory there; relative paths start from it. Command output is cut to its beginning and end when long.\n"; }
+    format!("{s}\nTool namespaces:\n{}", super::deferred::listing(shelf))
+}
 
 /// 第 3 层：运行时文件。
 pub fn files(shelf: &Shelf) -> String {

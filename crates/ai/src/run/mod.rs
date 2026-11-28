@@ -114,6 +114,8 @@ pub struct Shelf {
     pub who: String,
     /// 助手的运行时文件（`USER.md`、`SOUL.md`、`IDENTITY.md`、`MEMORY.md`），run 开始时读的；助手改了跟着换。
     pub files: crate::files::Files,
+    /// 配了电脑没有（`crate::computer`）：没配时没有 `computer` 这组工具，基础提示词里也不提电脑。
+    pub computer: bool,
     /// 这个助手在这个空间里以前的对话（不含这一段），最近的在前；`memory_search` 在里面找。
     pub past: Vec<Past>,
     pub docs: Vec<Doc>,

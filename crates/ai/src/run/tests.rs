@@ -388,8 +388,12 @@ fn system_prompt_layers_in_order() {
     let sys = prompt::system(&s);
     assert!(!sys.contains("{{name}}") && sys.contains("you are running on Claude Opus, which the user chose."));
     // 基础提示词除了占位符一字不差，在最前面。
+    // 配了电脑时基础提示词除了占位符一字不差；没配时只少了讲电脑的那一行。
     let base = prompt::BASE.replace("{{model}}", "Claude Opus");
-    assert!(sys.starts_with(base.trim_end()), "基础提示词在最前面、原文完整");
+    assert!(prompt::system(&Shelf { computer: true, ..s.clone() }).starts_with(base.trim_end()), "基础提示词在最前面、原文完整");
+    let without: String = base.lines().filter(|l| !l.starts_with(prompt::COMPUTER_LINE)).map(|l| format!("{l}\n")).collect();
+    assert!(sys.starts_with(without.trim_end()) && base.contains(prompt::COMPUTER_LINE) && !sys.contains(prompt::COMPUTER_LINE));
+    assert!(sys.contains("read_conversation, your computer, or margin-docs/") && !sys.contains("- computer [deferred"));
     assert!(prompt::BASE.contains("{{model}}") && prompt::BASE.starts_with("## Who You Are") && prompt::BASE.trim_end().ends_with("Do not emit any commentary text."));
     let at = |needle: &str| sys.find(needle).unwrap_or_else(|| panic!("没有「{needle}」"));
     let order = [at("## Commentary"), at("## Tools in This Conversation"), at("## Your Runtime Files"), at("Your name is 小书童."), at("### SOUL.md\n说话像老派"), at("### IDENTITY.md\n(empty)"), at("### USER.md\n我叫小周。"), at("### MEMORY.md\n(empty)"), at("### SPACE.md\nWhat the user wrote"), at("## Right Now"), at("《周报》(id: a). It begins")];
@@ -458,4 +462,22 @@ fn deferred_tools_load_on_demand() {
     // 新的一次 run 又是没加载的。
     let (_, asks, _) = drive(&mut agent::Agent::new(agent::ROUNDS), &s, "再来", vec![Reply { text: "好".into(), calls: vec![] }]);
     assert!(!names(&asks[0]).iter().any(|n| n == "memory_search"));
+}
+
+/// 配了电脑：多一组延迟加载的 computer，加载后给三样电脑工具，工具段讲怎么用；电脑工具交给宿主跑。
+#[test]
+fn computer_namespace_only_when_configured() {
+    let s = Shelf { computer: true, ..shelf() };
+    let names = |body: &Value| body["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let mut core = agent::Agent::new(agent::ROUNDS);
+    let Act::Ask(first) = core.begin("算一下", &[], &s) else { panic!() };
+    let sys = first["messages"][0]["content"].as_str().unwrap();
+    assert!(sys.contains("- computer [deferred: use load_tools to load full schema]") && sys.contains(prompt::COMPUTER_LINE) && sys.contains("load the computer namespace"));
+    assert!(!names(&first).iter().any(|n| n.starts_with("computer_")));
+    let Act::Ask(next) = core.reply(&s, Reply { text: String::new(), calls: vec![call("l", "load_tools", r#"{"namespace":"computer"}"#)] }) else { panic!() };
+    assert!(crate::computer::NAMES.iter().all(|n| names(&next).iter().any(|x| x == n)));
+    match core.reply(&s, Reply { text: String::new(), calls: vec![call("e", "computer_exec", r#"{"command":"date"}"#)] }) {
+        Act::Use(calls) => assert_eq!(tools::label(&s, &calls[0]), "在电脑上运行 date"),
+        _ => panic!("电脑工具交给宿主"),
+    }
 }

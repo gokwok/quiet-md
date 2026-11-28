@@ -127,6 +127,7 @@ pub fn label(shelf: &Shelf, call: &Call) -> String {
         "read_file" => format!("读取 {}", file_arg(&a).unwrap_or("文件")),
         "memory_search" => format!("回想「{}」", clip(&arg_str(&a, "query"), 20)),
         other if super::write::is_write(other) => super::write::label(shelf, call),
+        other if crate::computer::is_computer(other) => crate::computer::label(call),
         other => other.to_owned(),
     }
 }
@@ -144,7 +145,7 @@ pub fn run(shelf: &Shelf, call: &Call) -> String {
         "read_file" => read_file(shelf, &a),
         "memory_search" => memory_search(shelf, &a),
         // 写的由宿主在主线程上做（`write::run`），走到这里是宿主漏了。
-        other if super::write::is_write(other) => Err(format!("{other} 这次没能执行。")),
+        other if super::write::is_write(other) || crate::computer::is_computer(other) => Err(format!("{other} 这次没能执行。")),
         other => Err(format!("没有叫 {other} 的工具。能用的是 list_folder、search、read_document、list_tasks、backlinks、list_trash、read_file、memory_search，还有写的 {}。", super::write::NAMES.join("、"))),
     };
     out.unwrap_or_else(|e| format!("错误：{e}"))

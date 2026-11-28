@@ -368,6 +368,9 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     let mut shelf = shelf(w, &resources, &a, at, cx);
     shelf.model = assistant::text::display(a.model.as_ref(), &model);
     shelf.past = past(&a.id, &c.id);
+    // 电脑：配了才有；这段对话在上面有自己的工作目录。
+    let computer = assistant::computer::config().map(|cfg| (cfg, fdl_ai::computer::workdir(&c.id)));
+    shelf.computer = computer.is_some();
     let mut history = c.history();
     // 开场白这次才记进对话：第一次请求里也要有它。
     if c.items.is_empty() && !a.greeting.trim().is_empty() { history.insert(0, run::Turn { role: Role::Assistant, text: a.greeting.trim().to_owned(), at: c.created }); }
@@ -384,7 +387,7 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     let turn = TURN.with(|t| { t.set(t.get() + 1); t.get() });
     let gen_id = new_id();
     let (tx, mut rx) = mpsc::unbounded::<Up>();
-    let call = assistant::llm::runtime().spawn(drive(core, shelf, input.clone(), history, (base, key, model.clone(), effort), gen_id, tx));
+    let call = assistant::llm::runtime().spawn(drive(core, shelf, input.clone(), history, (base, key, model.clone(), effort), computer, gen_id, tx));
     let ticket = super::background::begin(super::background::Kind::Assistant, "MarginAI".into(), tr("助手正在想", "Assistant thinking"), 2, move || halted(turn));
     PAGE.with(|p| if let Some(p) = p.borrow_mut().as_mut() {
         // 说第一句时开场白才记进对话（之前只是显示）；助手也定下来。
@@ -412,7 +415,7 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
 }
 
 /// 在运行时上：照核心的吩咐一步步做，直到说完。
-async fn drive(mut core: Box<dyn Core>, mut shelf: Shelf, input: String, history: Vec<run::Turn>, (base, key, model, effort): (String, String, String, Option<String>), id: String, tx: mpsc::UnboundedSender<Up>) {
+async fn drive(mut core: Box<dyn Core>, mut shelf: Shelf, input: String, history: Vec<run::Turn>, (base, key, model, effort): (String, String, String, Option<String>), computer: Option<(fdl_ai::computer::Config, String)>, id: String, tx: mpsc::UnboundedSender<Up>) {
     let send = |u: Up| tx.unbounded_send(u).is_ok();
     let mut act = core.begin(&input, &history, &shelf);
     loop {
@@ -458,6 +461,8 @@ async fn drive(mut core: Box<dyn Core>, mut shelf: Shelf, input: String, history
                         let (reply, back) = oneshot::channel();
                         if !send(Up::Write { shelf: shelf.clone(), call: c.clone(), reply }) { return; }
                         match back.await { Ok((s, out)) => { shelf = s; out } Err(_) => tr("错误：没写成（应用没在前台）。", "Error: not written (the app is not in front).").into() }
+                    } else if fdl_ai::computer::is_computer(&c.name) {
+                        match &computer { Some((cfg, dir)) => assistant::computer::run(cfg, dir, &c).await, None => "错误：没有配电脑。".into() }
                     } else { tools::run(&shelf, &c) };
                     results.push((c, out));
                 }
