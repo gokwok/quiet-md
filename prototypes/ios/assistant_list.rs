@@ -2,9 +2,10 @@
 //! 第一级是助手的列表（头像、名字、设定的第一行），最后一行「添加助手」；内置的助手（默认叫 Margin）排最前。
 //! 点开一个：头部是大头像、名字和一行灰字（核心 · 模型 · 电脑已连接），头像左右滑换下一个 / 上一个助手，最后一格是「＋」添加；
 //! 头像右下角那颗弹出系统菜单：更换头像（借语音的「选择头像」页）、从形象画一张（照绑定的人物和当前画风画一张方图，
-//! 先摆在大头像的位置，选用了才换上，不满意重画）、恢复默认头像、改名称、换声线。
-//! 下面分三段：资料（`SOUL.md`、`IDENTITY.md`、`MEMORY.md` 三张带光泽的卡片，点开是整页的卡片，再点「编辑」改；开场白）、
-//! 行为（核心：酒馆 / Agent，酒馆再选预设；模型：跟随全局，或借「选择模型」页选一个）、声音与形象（形象：图像的人物；声线：语音角色）。
+//! 先摆在大头像的位置，选用了才换上，不满意重画）、恢复默认头像、改名称，换形象（图像的人物）、换声线（语音角色）。
+//! 下面是只有图标的两段：资料（身份 `IDENTITY.md` 直接摆出来：名字、角色、气质、标志 emoji，「编辑」弹原生的表单；
+//! `SOUL.md`、`MEMORY.md` 两张会动的卡片，不放内容，点开是整页的卡片，再点「编辑」改）、
+//! 行为（核心：酒馆 / Agent，酒馆再选预设；模型：跟随全局，或借「选择模型」页选一个）。开场白不再设置，也不再显示（旧的留在 `assistants.json` 里）。
 //! 顶栏右边「⋯」：复制一份、清空记忆、删除助手（内置的删不了），后两样先确认。每改一处整份写回去。
 //! 设置 › 高级设置 里的「MarginAI 资料位置」也在这里：全局库放 iCloud 还是本机（`fdl_ai::global::set_place`）。
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, sync::Arc, time::{Duration, Instant}};
@@ -275,8 +276,8 @@ fn use_draft(w: &mut Workspace, cx: &mut Context<Workspace>) {
 
 // ---- 一个助手
 
-/// 详情页上面的三段（`SEGMENT`）：资料（几份文件和开场白）、行为（核心、模型）、声音与形象（形象、声线）。
-const SEGMENTS: [(&str, &str); 3] = [("资料", "Files"), ("行为", "Behavior"), ("声音与形象", "Voice & Look")];
+/// 详情页的两段（`SEGMENT`），只有图标：资料（身份和 SOUL、MEMORY 两张卡片）、行为（核心、预设、模型）。形象、声线在头像那颗按钮里选。
+const SEGMENTS: [(&str, &str, &str); 2] = [("margin-fingerprint", "资料", "Profile"), ("margin-sliders", "行为", "Behavior")];
 /// 头部左右滑到最后一格：「＋」，点它添加助手（`EDITING` 是这个时没有在看的助手）。
 const PLUS: &str = "+";
 /// 头像菜单和「⋯」里的几项。
@@ -341,18 +342,6 @@ fn file_text(id: &'static str, title: &'static str, owner: &str, name: &'static 
                 if let Err(e) = save_file(&owner, name, text) { toast(w, &crate::localized_format!("无法保存：{}", "Could not save: {}", e), cx); }
                 cx.notify();
             }) }) {
-                toast(w, tr("无法打开编辑", "Could not open the editor"), cx);
-            }
-        })))
-}
-
-/// 一段长字（开场白）：小标题和预览，点开在系统文字页里改。
-fn long_text(id: &'static str, title: &'static str, value: String, empty: &'static str, save: fn(&mut Assistant, String), cx: &mut Context<Workspace>) -> Div {
-    div().w_full().flex().flex_col().child(super::roles::header(title))
-        .child(preview(id, &value, empty).on_click(cx.listener(move |w, _, window, cx| {
-            window.blur(cx);
-            haptic();
-            if !sheet::edit(title, &value, false, move |text| menu::dispatch(move |_, _, cx| { change_one(|a| save(a, text)); cx.notify(); })) {
                 toast(w, tr("无法打开编辑", "Could not open the editor"), cx);
             }
         })))
@@ -464,7 +453,7 @@ pub fn more() -> Option<AnyElement> {
     Some(div().absolute().inset_0().child(menu::glass_button("assistant-more", "ellipsis", Theme::text(), items)).into_any_element())
 }
 
-/// 头像右下角的那颗：更换头像、从形象画一张、改名称、恢复默认头像、换声线（就地展开）。
+/// 头像右下角的那颗：更换头像、从形象画一张、恢复默认头像、改名称，换形象、换声线（就地展开）。
 fn avatar_menu(a: &Assistant) -> Vec<menu::Item> {
     let mut items = vec![
         menu::Item::new(AVATAR_CHANGE, tr("更换头像", "Change Avatar"), "photo.on.rectangle", 0),
@@ -472,10 +461,14 @@ fn avatar_menu(a: &Assistant) -> Vec<menu::Item> {
     ];
     if a.avatar.is_some() { items.push(menu::Item::new(AVATAR_RESET, tr("恢复默认头像", "Use Default Avatar"), "arrow.counterclockwise", 0)); }
     items.push(menu::Item::new(AVATAR_RENAME, tr("改名称", "Rename"), "character.cursor.ibeam", 1));
+    let people = super::prompts::lib().characters;
+    let mut looks = vec![menu::Item::new(NO_CHARACTER, tr("无", "None"), "", 0).checked(a.character.is_none())];
+    looks.extend(people.iter().map(|c| menu::Item::new(key(CHARACTER, &c.id), c.name.clone(), "", 1).checked(a.character.as_deref() == Some(&c.id))));
+    items.push(menu::Item::new("", tr("换形象", "Change Look"), "person.crop.square", 2).kids(looks));
     let roles = super::roles::all();
     let mut voices = vec![menu::Item::new(NO_VOICE, tr("无", "None"), "", 0).checked(a.voice.is_none())];
     voices.extend(roles.iter().map(|r| menu::Item::new(key(VOICE, r.voice_id()), r.name().to_owned(), "", 1).picture(super::roles::picture(r)).checked(a.voice.as_deref() == Some(r.voice_id()))));
-    items.push(menu::Item::new("", tr("换声线", "Change Voice"), "waveform", 1).kids(voices));
+    items.push(menu::Item::new("", tr("换声线", "Change Voice"), "waveform", 2).kids(voices));
     items
 }
 
@@ -484,12 +477,12 @@ fn segments(cx: &mut Context<Workspace>) -> AnyElement {
     let on = SEGMENT.with(Cell::get);
     // 深色下选中的一段比槽亮（同桌面的 `segmented`，macOS 实测 #636366）。
     let picked = if theme::dark() { theme::rgbaf(0x63, 0x63, 0x66, 1.) } else { Theme::bg_body() };
-    div().mx(px(10.)).h(px(36.)).p(px(3.)).flex().gap(px(2.)).rounded_full().bg(Theme::fill_hover_strong())
-        .children(SEGMENTS.iter().enumerate().map(|(i, (zh, en))| {
+    div().mx(px(10.)).h(px(48.)).p(px(4.)).flex().gap(px(2.)).rounded_full().bg(Theme::fill_hover_strong())
+        .children(SEGMENTS.iter().enumerate().map(|(i, (icon, _zh, _en))| {
+            let ink = if i == on { Theme::text() } else { Theme::text_caption() };
             div().id(("marginai-segment", i)).flex_1().min_w_0().h_full().rounded_full().flex().items_center().justify_center()
-                .text_size(px(14.)).font_weight(FontWeight::MEDIUM)
-                .map(|d| if i == on { d.bg(picked).shadow(theme::shadow_button()).text_color(Theme::text()) } else { d.text_color(Theme::text_caption()) })
-                .child(tr(zh, en))
+                .when(i == on, |d| d.bg(picked).shadow(theme::shadow_button()))
+                .child(svg().path(SharedString::from(format!("editor-icons/{icon}.svg"))).size(px(22.)).flex_none().text_color(ink))
                 .on_click(cx.listener(move |_, _, _, cx| if SEGMENT.with(Cell::get) != i { super::super::glass::selection_haptic(); SEGMENT.with(|s| s.set(i)); cx.notify(); }))
         }))
         .into_any_element()
@@ -507,16 +500,37 @@ fn about(name: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// 卡片上的光泽：一道带弧度的柔光斜着慢慢扫过，几张错开。按行切成细条画（GPUI 的渐变只有两头），每条是左右两段渐变、中间最亮；
-/// 两头、上下边淡下去，圆角处不露。不在屏幕上、被系统的卡片盖着、开了「减弱动态效果」时不动也不出帧。
-fn sheen(phase: f32, dark: bool) -> impl IntoElement {
+/// 一段字母拉开字距（GPUI 没有字距）：一个字一个块。
+fn spaced(text: &'static str, size: f32, gap: f32, color: Hsla) -> Div {
+    div().flex().gap(px(gap)).font_family(theme::MONO_FONT).text_size(px(size)).line_height(px(size * 1.3)).text_color(color)
+        .children(text.chars().map(|c| div().child(c.to_string())))
+}
+
+/// 两张卡片的样子：底色（左上、右下两头的渐变，取自参考截图）、纸纹多浓、右下角的图标。
+struct Look { from: Hsla, to: Hsla, glow: Option<Hsla>, paper: f32, icon: &'static str }
+fn look(name: &str) -> Look {
+    let c = |r, g, b| theme::rgbaf(r, g, b, 1.);
+    if name == files::MEMORY {
+        Look { from: c(0x86, 0x2b, 0xd9), to: c(0x3c, 0x25, 0xa6), glow: Some(theme::rgbaf(0xd0, 0x4c, 0xe0, 0.55)), paper: 0.06, icon: "margin-bubble-fill" }
+    } else {
+        Look { from: c(0xab, 0x93, 0x95), to: c(0x8a, 0x73, 0x76), glow: None, paper: 0.2, icon: "margin-heart-fill" }
+    }
+}
+
+/// 卡片上会动的两样，按行切成细条画（GPUI 的渐变只有两头）：
+/// - 一道从左上弯到下面的折痕，左下那一片亮一点，折痕亮边、右边一道影子越往下越深；折痕慢慢来回漂（每张错开 `phase`）；
+/// - 隔一阵斜着扫过一道柔光。
+///
+/// 不在屏幕上、被系统的卡片盖着时不出帧；开了「减弱动态效果」画静止的折痕、不扫光。
+fn motion(phase: f32, radius: f32) -> impl IntoElement {
     const CYCLE: f32 = 9.;
     const SWEEP: f32 = 3.6;
+    const DRIFT: f32 = 14.;
     canvas(move |bounds, window, cx| {
         let view = window.viewport_size();
         let covered = sheet::covered();
-        let shown = bounds.bottom() > px(0.) && bounds.top() < view.height && !covered;
-        if shown && !still() { window.request_animation_frame(); }
+        let shown = bounds.bottom() > px(0.) && bounds.top() < view.height;
+        if shown && !covered && !still() { window.request_animation_frame(); }
         // 盖着时半秒看一眼，卡片收起后接着动（收起时 GPUI 不一定有事要画）。同时只排一个。
         thread_local! { static WAITING: Cell<bool> = const { Cell::new(false) }; }
         if covered && !still() && !WAITING.with(|w| w.replace(true)) {
@@ -524,54 +538,77 @@ fn sheen(phase: f32, dark: bool) -> impl IntoElement {
         }
         shown
     }, move |bounds, shown, window, _| {
-        if !shown || still() { return; }
+        if !shown { return; }
+        use std::f32::consts::PI;
         thread_local! { static START: Instant = Instant::now(); }
-        let t = (START.with(|s| s.elapsed().as_secs_f32()) + phase * CYCLE) % CYCLE / SWEEP;
-        if t >= 1. { return; }
+        let now = if still() { 0. } else { START.with(|s| s.elapsed().as_secs_f32()) };
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let band = w * 0.42;
-        let peak = (std::f32::consts::PI * t).sin().powi(2) * if dark { 0.05 } else { 0.42 };
-        let centre = -band + (w + 2. * band) * t;
-        let rows = (h / 4.).ceil().max(1.) as usize;
+        let rows = (h * 2.).ceil().max(1.) as usize;
+        let rh = h / rows as f32;
+        let white = |alpha: f32| gpui::hsla(0., 0., 1., alpha);
+        let black = |alpha: f32| gpui::hsla(0., 0., 0., alpha);
+        // GPUI 只按矩形裁：圆角里那一截自己让开（这一行离上下边多近，两头就缩进多少）。
+        let inset = |y: f32| { let d = (radius - y.min(h - y)).max(0.); radius - (radius * radius - d * d).max(0.).sqrt() };
+        let mut across = |x0: f32, x1: f32, y0: f32, a: Hsla, b: Hsla| {
+            let cut = inset(y0 + rh / 2.);
+            let (l, r) = (x0.max(cut), x1.min(w - cut));
+            if r - l < 0.25 || x1 <= x0 { return; }
+            // 渐变照原来的两头算，裁掉的部分照比例换算颜色。
+            let mix = |t: f32| { let t = ((t - x0) / (x1 - x0)).clamp(0., 1.); gpui::hsla(a.h, a.s, a.l, a.a + (b.a - a.a) * t) };
+            let bounds = Bounds::from_corners(point(bounds.left() + px(l), bounds.top() + px(y0)), point(bounds.left() + px(r), bounds.top() + px(y0 + rh)));
+            window.paint_quad(fill(bounds, linear_gradient(90., linear_color_stop(mix(l), 0.), linear_color_stop(mix(r), 1.))));
+        };
+        // 折痕：漂移是两道不同周期的正弦叠起来，不那么机械。
+        let swing = (2. * PI * (now / DRIFT + phase)).sin() * 0.06 + (2. * PI * (now / (DRIFT * 0.62) + phase * 1.7)).sin() * 0.025;
+        let bend = 1.5 + (2. * PI * (now / (DRIFT * 1.3) + phase)).sin() * 0.15;
+        let sweep = (now + phase * CYCLE) % CYCLE / SWEEP;
         for r in 0..rows {
-            let y0 = r as f32 * h / rows as f32;
-            let v = (y0 + h / rows as f32 / 2.) / h;
-            // 斜着、带一点弧：越往下越靠右，中间鼓出去一点。
-            let x = centre + (v - 0.5) * w * 0.35 - (v - 0.5).powi(2) * w * 0.5;
-            let a = peak * (std::f32::consts::PI * v).sin().sqrt();
-            let white = |alpha: f32| gpui::hsla(0., 0., 1., alpha);
-            let slice = |x0: f32, x1: f32| Bounds::from_corners(point(bounds.left() + px(x0), bounds.top() + px(y0)), point(bounds.left() + px(x1), bounds.top() + px(y0 + h / rows as f32)));
-            window.paint_quad(fill(slice(x - band / 2., x), linear_gradient(90., linear_color_stop(white(0.), 0.), linear_color_stop(white(a), 1.))));
-            window.paint_quad(fill(slice(x, x + band / 2.), linear_gradient(90., linear_color_stop(white(a), 0.), linear_color_stop(white(0.), 1.))));
+            let y0 = r as f32 * rh;
+            let v = (y0 + rh / 2.) / h;
+            let x = w * (0.03 + swing * 0.5 + (0.68 + swing) * v.powf(bend));
+            across(0., x - 6., y0, white(0.03), white(0.1));
+            across(x - 6., x, y0, white(0.1), white(0.17));
+            let shade = 0.18 * v.powi(2);
+            across(x, x + 3., y0, black(0.), black(shade));
+            across(x + 3., x + 14. + 26. * v, y0, black(shade), black(0.));
+            // 扫过的柔光：斜着、带一点弧，越往下越靠右。
+            if sweep < 1. {
+                let band = w * 0.42;
+                let peak = (PI * sweep).sin().powi(2) * 0.2;
+                let c = -band + (w + 2. * band) * sweep + (v - 0.5) * w * 0.35 - (v - 0.5).powi(2) * w * 0.5;
+                let a = peak * (PI * v).sin().sqrt();
+                across(c - band / 2., c, y0, white(0.), white(a));
+                across(c, c + band / 2., y0, white(a), white(0.));
+            }
         }
     }).absolute().inset_0()
 }
 
-/// 一份文件的卡片：文件名、叫什么、开头几句（空的写一句话），最底下谁、什么时候改的。点开是整页的卡片（`sheet::file`）。
-fn file_card(index: usize, label: &'static str, owner: &str, name: &'static str, cx: &mut Context<Workspace>) -> AnyElement {
+/// 改动的日子，照参考写成 `月.日.年`（两位）。
+fn stamp(at: u64) -> String { let (y, m, d, _, _) = fdl_core::time::civil(at); format!("{m:02}.{d:02}.{:02}", y.rem_euclid(100)) }
+
+/// SOUL、MEMORY 的卡片：大写的名字、一行小字、最后改的日子、右下角的图标，不放内容。点开是整页的卡片（`sheet::file`），在那里看、改。
+fn file_card(index: usize, owner: &str, name: &'static str, cx: &mut Context<Workspace>) -> AnyElement {
     let text = file(owner, name);
     let (about, empty) = about(name);
-    let deep = name == files::MEMORY;
-    let dark = theme::dark();
-    let when = edited(owner, name).filter(|_| !files::blank(&text)).map(|(at, by)| match by {
-        Some(files::By::User) => crate::localized_format!("{} · 你改的", "{} · by you", ui::format_relative(at)),
-        Some(files::By::Assistant) => crate::localized_format!("{} · 它改的", "{} · by the assistant", ui::format_relative(at)),
-        None => ui::format_relative(at),
-    });
-    let body = summary(&text);
+    let lk = look(name);
+    let when = edited(owner, name).filter(|_| !files::blank(&text)).map(|(at, _)| stamp(at));
+    let title = name.trim_end_matches(".md");
     let owner = owner.to_owned();
-    div().id(SharedString::from(format!("marginai-file-{index}"))).relative().flex_1().min_w_0().h(px(if deep { 132. } else { 156. })).rounded(px(20.)).overflow_hidden()
-        .bg(if deep { theme::ca(craft::N1000, if dark { 0.11 } else { 0.075 }) } else { general::card_bg() })
-        .border_1().border_color(theme::ca(craft::N1000, 0.05))
-        .children(paper().map(|p| img(std::path::PathBuf::from(p)).absolute().inset_0().size_full().rounded(px(20.)).object_fit(ObjectFit::Cover).grayscale(true).opacity(if dark { 0.05 } else { 0.18 })))
-        .child(sheen(index as f32 / 3., dark))
-        .child(div().absolute().inset_0().px(px(16.)).pt(px(14.)).pb(px(12.)).flex().flex_col()
-            .child(div().text_size(px(12.)).line_height(px(16.)).font_family(theme::MONO_FONT).text_color(Theme::text_caption()).child(name))
-            .child(div().mt(px(2.)).text_size(px(17.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).child(label))
-            .child(div().mt(px(6.)).flex_1().min_h_0().overflow_hidden().text_size(px(13.)).line_height(px(18.))
-                .text_color(if body.is_some() { Theme::text_caption() } else { Theme::text_placeholder() }).child(body.unwrap_or_else(|| empty.to_owned())))
-            .children(when.map(|w| div().mt(px(6.)).truncate().text_size(px(12.)).line_height(px(16.)).text_color(Theme::text_placeholder()).child(w))))
-        .active(|d| d.opacity(0.85))
+    let label = if name == files::MEMORY { tr("记忆", "Memory") } else { tr("设定", "Persona") };
+    div().id(SharedString::from(format!("marginai-file-{index}"))).relative().flex_1().min_w_0().h(px(142.)).rounded(px(26.)).overflow_hidden()
+        .bg(linear_gradient(135., linear_color_stop(lk.from, 0.), linear_color_stop(lk.to, 1.)))
+        .children(paper().map(|p| img(std::path::PathBuf::from(p)).absolute().inset_0().size_full().rounded(px(26.)).object_fit(ObjectFit::Cover).grayscale(true).opacity(lk.paper)))
+        .children(lk.glow.map(|g| div().absolute().inset_0().rounded(px(26.)).bg(linear_gradient(300., linear_color_stop(g, 0.), linear_color_stop(gpui::hsla(0., 0., 1., 0.), 0.45)))))
+        .child(motion(index as f32 * 0.37, 26.))
+        .child(div().absolute().inset_0().px(px(18.)).pt(px(16.)).pb(px(16.)).flex().flex_col()
+            .child(div().text_size(px(24.)).line_height(px(28.)).font_weight(FontWeight::BOLD).text_color(gpui::white()).child(title))
+            .child(div().mt(px(4.)).child(spaced("ACCESS WITH CARE", 10., 1.6, gpui::hsla(0., 0., 1., 0.55))))
+            .child(div().flex_1())
+            .child(div().flex().items_end().justify_between()
+                .child(div().font_family(theme::MONO_FONT).text_size(px(15.)).line_height(px(18.)).text_color(gpui::hsla(0., 0., 1., 0.6)).children(when))
+                .child(svg().path(SharedString::from(format!("editor-icons/{}.svg", lk.icon))).size(px(28.)).flex_none().text_color(gpui::hsla(0., 0., 1., 0.72)))))
+        .active(|d| d.opacity(0.88))
         .on_click(cx.listener(move |w, _, window, cx| {
             window.blur(cx);
             haptic();
@@ -595,6 +632,47 @@ fn file_card(index: usize, label: &'static str, owner: &str, name: &'static str,
         .into_any_element()
 }
 
+/// 打开身份的编辑页：名字写进 `assistants.json`，角色、气质、标志和其他写回 `IDENTITY.md`。
+fn edit_identity(w: &mut Workspace, cx: &mut Context<Workspace>) {
+    let Some(a) = open_one() else { return };
+    let id = files::Identity::parse(&file(&a.id, files::IDENTITY));
+    let owner = a.id.clone();
+    let shown = sheet::identity(&a.name, &id, move |name, next| {
+        let owner = owner.clone();
+        menu::dispatch(move |w, _, cx| {
+            if !name.is_empty() { change_one(|a| a.name = name); }
+            if next != files::Identity::parse(&file(&owner, files::IDENTITY)) {
+                if let Err(e) = save_file(&owner, files::IDENTITY, next.render()) { toast(w, &crate::localized_format!("无法保存：{}", "Could not save: {}", e), cx); }
+            }
+            cx.notify();
+        });
+    });
+    if !shown { toast(w, tr("无法打开编辑", "Could not open the editor"), cx); }
+}
+
+/// 身份（`IDENTITY.md`）直接摆出来：名字、角色那一行、VIBE 和气质，右边一圈是标志 emoji；底下一颗整宽的「编辑」。
+fn identity_block(a: &Assistant, cx: &mut Context<Workspace>) -> Div {
+    let id = files::Identity::parse(&file(&a.id, files::IDENTITY));
+    let (_, empty) = about(files::IDENTITY);
+    let line = (!id.character.is_empty()).then(|| id.character.clone()).or_else(|| summary(&id.notes));
+    let open = |d: Stateful<Div>| d.on_click(cx.listener(|w, _, window, cx| { window.blur(cx); haptic(); edit_identity(w, cx); }));
+    div().w_full().flex().flex_col()
+        .child(div().w_full().px(px(20.)).flex().items_start().gap(px(14.))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().truncate().text_size(px(28.)).line_height(px(34.)).font_weight(FontWeight::BOLD).text_color(Theme::text()).child(a.name.clone()))
+                .child(div().mt(px(2.)).text_size(px(15.)).line_height(px(21.)).text_color(if line.is_some() { Theme::text_caption() } else { Theme::text_placeholder() })
+                    .child(line.unwrap_or_else(|| empty.to_owned())))
+                .when(!id.vibe.is_empty(), |d| d
+                    .child(div().mt(px(14.)).child(spaced("VIBE", 12., 2., Theme::text_placeholder())))
+                    .child(div().mt(px(4.)).text_size(px(17.)).line_height(px(24.)).text_color(Theme::text()).child(id.vibe.clone()))))
+            .when(!id.emoji.is_empty(), |d| d.child(open(div().id("marginai-emoji").mt(px(2.)).size(px(52.)).flex_none().rounded_full().bg(Theme::fill_hover_strong())
+                .flex().items_center().justify_center().text_size(px(26.)).active(|d| d.bg(Theme::fill_pressed())).child(id.emoji.clone())))))
+        .child(open(div().id("marginai-identity-edit").mx(px(10.)).mt(px(20.)).h(px(44.)).rounded_full().bg(Theme::fill_hover_strong())
+            .flex().items_center().justify_center().gap(px(8.)).active(|d| d.bg(Theme::fill_pressed()))
+            .child(ui::icon("pen-line", 18., Theme::text()))
+            .child(div().text_size(px(17.)).font_weight(FontWeight::MEDIUM).text_color(Theme::text()).child(tr("编辑", "Edit")))))
+}
+
 pub fn detail(cx: &mut Context<Workspace>) -> AnyElement {
     let list = stops();
     let at = list.iter().position(|id| *id == editing()).unwrap_or(0);
@@ -615,9 +693,9 @@ pub fn detail(cx: &mut Context<Workspace>) -> AnyElement {
     };
     const SIZE: f32 = 120.;
     let glass = super::super::glass::supported();
-    let badge = div().absolute().right(px(-2.)).bottom(px(-2.)).size(px(38.)).rounded_full()
-        .map(|d| if glass { d.child(super::super::glass::page_pane("marginai-avatar-glass", None, Some(("sf:pencil", 16., Theme::text())), None)) }
-            else { d.bg(Theme::bg_body()).shadow(theme::shadow_button()).flex().items_center().justify_center().child(ui::icon("pen-line", 15., Theme::text())) })
+    let badge = div().absolute().right(px(-4.)).bottom(px(-4.)).size(px(42.)).rounded_full()
+        .map(|d| if glass { d.child(super::super::glass::page_pane("marginai-avatar-glass", None, Some(("sf:pencil", 22., Theme::text())), None)) }
+            else { d.bg(Theme::bg_body()).shadow(theme::shadow_button()).flex().items_center().justify_center().child(ui::icon("pen-line", 20., Theme::text())) })
         .child(menu::page_button("marginai-avatar-menu", avatar_menu(&a)));
     // 从形象画的那张：在画是转圈，画好了先摆在头像的位置，底下选用 / 重画 / 放弃。
     let draft = DRAFT.with(|d| d.borrow().as_ref().filter(|(id, _)| *id == a.id).map(|(_, d)| match d { Draft::Drawing => None, Draft::Ready(img, _) => Some(img.clone()) }));
@@ -652,13 +730,12 @@ pub fn detail(cx: &mut Context<Workspace>) -> AnyElement {
 
     let body: Vec<AnyElement> = match SEGMENT.with(Cell::get) {
         0 => vec![
-            div().w_full().px(px(10.)).flex().flex_col().gap(px(10.))
-                .child(div().w_full().flex().gap(px(10.)).child(file_card(0, tr("设定", "Persona"), &a.id, files::SOUL, cx)).child(file_card(1, tr("身份", "Identity"), &a.id, files::IDENTITY, cx)))
-                .child(div().w_full().flex().child(file_card(2, tr("记忆", "Memory"), &a.id, files::MEMORY, cx)))
+            identity_block(&a, cx).into_any_element(),
+            div().w_full().px(px(10.)).flex().gap(px(12.))
+                .child(file_card(0, &a.id, files::SOUL, cx)).child(file_card(1, &a.id, files::MEMORY, cx))
                 .into_any_element(),
-            long_text("marginai-greeting", tr("开场白", "Greeting"), a.greeting.clone(), tr("没有开场白：对话由你先开口。", "No greeting: you start the conversation."), |a, t| a.greeting = t, cx).into_any_element(),
         ],
-        1 => {
+        _ => {
             // 核心：酒馆再选预设。
             let kind = a.core.kind();
             let mut core = vec![general::choice("marginai-core-menu", tr("核心", "Core"), core_name(kind), vec![
@@ -678,24 +755,11 @@ pub fn detail(cx: &mut Context<Workspace>) -> AnyElement {
             ]));
             vec![general::card(core).into_any_element()]
         }
-        _ => {
-            // 形象和声线：可以不要。
-            let none = tr("无", "None");
-            let people = super::prompts::lib().characters;
-            let character = a.character.as_deref().map_or(none.to_owned(), |id| people.iter().find(|c| c.id == id).map_or_else(|| tr("找不到人物", "Person missing").to_owned(), |c| c.name.clone()));
-            let mut items = vec![menu::Item::new(NO_CHARACTER, none, "", 0).checked(a.character.is_none())];
-            items.extend(people.iter().map(|c| menu::Item::new(key(CHARACTER, &c.id), c.name.clone(), "", 1).checked(a.character.as_deref() == Some(&c.id))));
-            let roles = super::roles::all();
-            let voice = a.voice.as_deref().map_or(none.to_owned(), |id| roles.iter().find(|r| r.voice_id() == id).map_or_else(|| tr("找不到声线", "Voice missing").to_owned(), |r| r.name().to_owned()));
-            let mut voices = vec![menu::Item::new(NO_VOICE, none, "", 0).checked(a.voice.is_none())];
-            voices.extend(roles.iter().map(|r| menu::Item::new(key(VOICE, r.voice_id()), r.name().to_owned(), "", 1).picture(super::roles::picture(r)).checked(a.voice.as_deref() == Some(r.voice_id()))));
-            vec![general::card(vec![general::choice("marginai-character-menu", tr("形象", "Look"), character, items), general::choice("marginai-voice-menu", tr("声线", "Voice"), voice, voices)]).into_any_element()]
-        }
     };
     div().w_full().pt(px(12.)).pb(px(24.)).flex().flex_col()
         .child(hero)
         .child(div().mt(px(24.)).child(segments(cx)))
-        .child(div().mt(px(20.)).flex().flex_col().gap(px(32.)).children(body))
+        .child(div().mt(px(24.)).flex().flex_col().gap(px(24.)).children(body))
         .into_any_element()
 }
 

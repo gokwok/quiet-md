@@ -42,13 +42,13 @@ iOS 自己的代码在本目录，补丁里只留挂接点：
 | `margin.rs`、`margin_card.rs` | MarginAI 对话页（照 Notion AI / Craft AI 的助手页）：从下面滑上来盖住当前页，顶上历史 / 新对话 / 关闭三颗玻璃钮，底部原生玻璃输入卡片（上面一排「@」和附带的资源胶囊，下面助手胶囊和发送 / 停止，打 @ 时卡片上面浮出搜索列表）；跑 `fdl_ai::run` 的核心（网络和工具在这里做），对话记在空间 `assistant/chats/`；`margin_write.rs` 是写工具在手机上的落地（`write::Host`），`margin_speak.rs` 是回答旁的朗读 |
 | `assist.rs`、`assist_card.rs` | 文档内 AI 写作助手：照 `fdl_ai::tavern` 预设流式续写并就地预览（原生玻璃输入卡片），确认后经 `Core::insert_generated` 一步撤销写入，原文与要求记入 `assets/gen/` |
 | `assistant_computer.rs` | 设置 › MarginAI › 模型 最下面的「电脑」：助手远程沙箱的地址和 Key（都只在本机钥匙串里）、测试连接；对话里的电脑工具也从这里发请求（`fdl_ai::computer`，reqwest） |
-| `assistant_list.rs` | 设置 › MarginAI › 助手：助手列表与详情（头部头像左右滑切换助手、最后一格「＋」添加；头像菜单；资料 / 行为 / 声音与形象三段：`SOUL.md`、`IDENTITY.md`、`MEMORY.md` 带光泽的文件卡片、开场白、核心与预设、模型、形象、声线；顶栏「⋯」复制、清空记忆、删除），存于全局库的 `assistants.json`（`fdl_ai::assistants`）和助手的运行时文件（`fdl_ai::files`）；列表下面是所有助手共用的「关于我」（`USER.md`）；以及高级设置里的「MarginAI 资料位置」（全局库放哪） |
+| `assistant_list.rs` | 设置 › MarginAI › 助手：助手列表与详情（头部头像左右滑切换助手、最后一格「＋」添加；头像菜单（含形象、声线）；只有图标的资料 / 行为两段：身份 `IDENTITY.md` 直接摆出来（角色、气质、标志 emoji，原生表单编辑），`SOUL.md`、`MEMORY.md` 两张会动的卡片（折痕漂移 + 扫光，图标 `glyphs/heart-fill.svg`、`bubble-fill.svg`），核心与预设、模型（分段栏图标 `glyphs/fingerprint.svg`、`sliders.svg`）；顶栏「⋯」复制、清空记忆、删除），存于全局库的 `assistants.json`（`fdl_ai::assistants`）和助手的运行时文件（`fdl_ai::files`）；列表下面是所有助手共用的「关于我」（`USER.md`）；以及高级设置里的「MarginAI 资料位置」（全局库放哪） |
 | `assistant.rs`、`assistant_roles.rs`、`assistant_preview.rs` | 设置 › MarginAI › 语音：ElevenLabs API Key（钥匙串）、模型卡片、音色库搜索与试听（`AVAudioPlayer`）、语音角色拖拽排序与头像（`avatars/`） |
 | `assistant_text.rs`、`assistant_llm.rs` | 设置 › MarginAI › 模型（原来的「文本」）：多服务商 OpenAI 兼容文本模型配置与连接测试，及基于 `async-openai` + 单线程 tokio 的流式客户端 |
 | `assistant_image.rs` | 设置 › MarginAI › 图像：顶到屏幕边的「画布」（上一次试画的图，下沿一排玻璃：画幅、试画的对象、「试画」）、带底图的模型小方块、NovelAI API Key（钥匙串），以及生图请求（`generate`）和画风样张的存取 |
 | `assistant_image_prompts.rs` | 图像页里的画风（横滑的小图，试画过的是样张；内置几种只读、可复制）和人物（横滑圆头像；名字、别名、头像、外貌标签、排除标签），编辑页；存于全局库（`fdl_ai::global`，各空间共用）的 `imagine.json`，拼装在 `fdl_ai::imagine` |
 | `imagine.rs`、`imagine_card.rs` | 文档内配图：「/」菜单入口与原生玻璃输入卡片（比例 + 描述 + 优化开关）；`imagine_confirm.rs` 是优化后的确认页；「/」菜单里「配图」的图标 `glyphs/imagine.svg`（本项目绘制，强调色，同「助手」的 ¶）只给 iOS，经 `ios::asset` 先于根 `assets/` 查找，图片块占位动画、串行队列、长按菜单（取消 / 查看提示词 / 重新生成 / 删除），记录存于 `assets/imagine/` |
-| `assistant_writing.rs`、`assistant_sheet.rs` | 设置 › MarginAI › 写作：酒馆预设、条目、正则与人设管理（存于全局库 `MarginAI/`），以及系统 `UITextView` 长文本编辑页、运行时文件的阅读卡片（排好版的 Markdown，编辑、搜索、拷贝、分享）和确认框 |
+| `assistant_writing.rs`、`assistant_sheet.rs` | 设置 › MarginAI › 写作：酒馆预设、条目、正则与人设管理（存于全局库 `MarginAI/`），以及系统 `UITextView` 长文本编辑页、运行时文件的阅读卡片（排好版的 Markdown，编辑、搜索、拷贝、分享）、身份的表单页和确认框 |
 | `general.rs`、`lock.rs`、`about.rs` | 设置 › 常规子页（外观、语言、安全）、面容 ID / 设备密码锁屏遮罩（`LocalAuthentication`），以及「关于 Margin」与开源许可页（`licences.txt`，由 `licences.sh` 生成） |
 | `format.rs`、`starpick.rs`、`pick.rs`、`tilt.rs` | 键盘上方「格式」原生玻璃面板、首页「收藏文档」半屏面板、浏览页横滑选卡片，以及空间头像倾斜缓存图 |
 | `touch.rs` | 什么时候出编辑菜单、里面有哪几项；块右侧的拖动标记和长按提起整块；块选中时的动作栏和选择圆圈；表格的单元格选择（作为 `editor` 的子模块编译） |

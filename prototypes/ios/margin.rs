@@ -6,7 +6,7 @@
 //!
 //! 用哪个助手：这段对话自己选的 > 空间的默认助手 > 内置的 MarginAI（`fdl_ai::assistants::Assistants::resolve`）。
 //! 卡片左下的胶囊是助手（头像和名字），菜单里换助手、临时换核心（酒馆 / Agent）。用户说了第一句以后助手和核心就定了（换的话开新对话）。
-//! 新对话先显示助手的开场白（有的话），说第一句时它才记进对话。
+//! 新对话由用户先开口（助手的开场白不再显示，旧数据里有也不用）。
 //!
 //! 一次 run 由选定的核心驱动（`fdl_ai::run`）：酒馆一次请求，Agent 带文档工具循环（读的、写的都有，没有只读）。
 //! 难撤销的几样（移到最近删除、一次删掉好几块）核心先要用户点头（`Act::Confirm`）：这一轮停在系统的确认框上（页开着时弹，关了收起、再开再弹；
@@ -374,9 +374,7 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     // 电脑：配了才有；这段对话在上面有自己的工作目录。
     let computer = assistant::computer::config().map(|cfg| (cfg, fdl_ai::computer::workdir(&c.id)));
     shelf.computer = computer.is_some();
-    let mut history = c.history();
-    // 开场白这次才记进对话：第一次请求里也要有它。
-    if c.items.is_empty() && !a.greeting.trim().is_empty() { history.insert(0, run::Turn { role: Role::Assistant, text: a.greeting.trim().to_owned(), at: c.created }); }
+    let history = c.history();
     // 往前翻原文（`read_conversation`）和记着的总结（太长时压缩成的，`compact`）。
     shelf.conversation = std::sync::Arc::new(history.clone());
     shelf.summary = c.summary.clone();
@@ -396,10 +394,9 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     let call = assistant::llm::runtime().spawn(drive(core, shelf, input.clone(), history, (base, key, model.clone(), effort), computer, gen_id, tx));
     let ticket = super::background::begin(super::background::Kind::Assistant, "MarginAI".into(), tr("助手正在想", "Assistant thinking"), 2, move || halted(turn));
     PAGE.with(|p| if let Some(p) = p.borrow_mut().as_mut() {
-        // 说第一句时开场白才记进对话（之前只是显示）；助手也定下来。
+        // 说第一句时助手定下来。
         if !p.chat.started() {
             p.chat.assistant = Some(a.id.clone());
-            if p.chat.items.is_empty() && !a.greeting.trim().is_empty() { p.chat.items.push(Item { role: Role::Assistant, text: a.greeting.trim().to_owned(), at: p.chat.created, ..Default::default() }); }
         }
         p.chat.items.push(Item { role: Role::User, text: input, resources, at, ..Default::default() });
         p.live = Some(Live { turn, call: call.abort_handle(), _ticket: ticket, steps: vec![], blocks: vec![], stored: String::new(), model, changes: Changes::default(), images: vec![], confirm: None });
@@ -666,10 +663,6 @@ fn content(p: &Page, w: &Workspace, settled: bool, window: &mut Window, cx: &mut
     if p.live.is_some() && !at_bottom && !FOLLOW.with(|f| f.get()) {} else if p.live.is_some() || FOLLOW.with(|f| f.get()) { scroll.set_offset(point(px(0.), -max)); }
     if p.live.is_none() { FOLLOW.with(|f| f.set(false)); } else { FOLLOW.with(|f| f.set(at_bottom || FOLLOW.with(|f| f.get()))); }
     let mut list = div().id("margin-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).px(px(20.)).pt(px(8.)).pb(px(card::HEIGHT + 24.)).flex().flex_col().gap(px(20.));
-    // 还没开口：先显示助手的开场白（说第一句时才记进对话）。
-    if p.chat.items.is_empty() && !a.greeting.trim().is_empty() {
-        list = list.child(render_blocks(&fdl_core::markdown::parse_file(a.greeting.trim(), "", None).blocks));
-    }
     // 对话里的图最宽到列表的宽。
     let wide = (f32::from(super::layout().2.width) - 40.).max(120.);
     for (i, item) in p.chat.items.iter().enumerate() {
