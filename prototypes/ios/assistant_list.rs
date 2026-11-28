@@ -300,18 +300,12 @@ thread_local! {
     static COMPUTER: Cell<Option<bool>> = const { Cell::new(None) };
     /// 几份文件最后谁改的、什么时候（同 `FILES`，改过就清）。
     static EDITED: RefCell<HashMap<(String, &'static str), Option<(u64, Option<files::By>)>>> = RefCell::new(HashMap::new());
-    static PAPER: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
 }
 
 fn edited(id: &str, name: &'static str) -> Option<(u64, Option<files::By>)> {
     EDITED.with(|e| *e.borrow_mut().entry((id.to_owned(), name)).or_insert_with(|| files::edited(&dir(), id, name)))
 }
 fn computer() -> bool { COMPUTER.with(|c| *c.get().get_or_insert_with(|| super::computer::config().is_some())) }
-/// 卡片的纸纹：和纸胶带的「米色纸」，去色后很淡地垫一层。
-fn paper() -> Option<String> { PAPER.with(|p| p.borrow_mut().get_or_insert_with(|| super::super::washi::get("beige-paper").and_then(|t| t.path())).clone()) }
-
-/// 系统的「减弱动态效果」。
-fn still() -> bool { unsafe extern "C" { fn UIAccessibilityIsReduceMotionEnabled() -> bool; } unsafe { UIAccessibilityIsReduceMotionEnabled() } }
 
 /// 一份文件的预览：去掉小标题和初稿那句话，剩下的前几行。
 fn summary(text: &str) -> Option<String> {
@@ -493,7 +487,7 @@ fn about(name: &str) -> (&'static str, &'static str) {
     match name {
         files::SOUL => (tr("设定写这个助手的性格、说话的方式和不做的事。每次对话都会整份交给它；它自己也能改。", "The persona is this assistant's personality, how it talks and what it won't do. It reads all of it in every conversation, and can change it too."),
             tr("还没写它是什么性格、怎么说话。", "Nothing yet about how it thinks and talks.")),
-        files::IDENTITY => (tr("身份写它是谁：来历、气质、口头禅。名字和头像在这一页上面改，不写在这里。", "Identity is who it is: background, manner, catchphrases. Its name and avatar are set at the top of this page, not here."),
+        files::IDENTITY => (tr("身份写它是谁：名字、角色、气质和一个标志 emoji，下面还可以接着写别的。这里改了名字，助手的名字也跟着改。", "Identity is who it is: name, character, vibe and a signature emoji, with anything else below. Renaming it here renames the assistant."),
             tr("还没写它是谁。", "Nothing yet about who it is.")),
         _ => (tr("记忆是它记下的关于你、你们之间约定的事。聊天时它会自己补上一行；不想让它记得的，在这里删掉。", "Memory is what it has noted about you and what you agreed on. It adds lines as you talk; delete anything you'd rather it forgot."),
             tr("还没有记下什么。", "Nothing remembered yet.")),
@@ -506,148 +500,68 @@ fn spaced(text: &'static str, size: f32, gap: f32, color: Hsla) -> Div {
         .children(text.chars().map(|c| div().child(c.to_string())))
 }
 
-/// 两张卡片的样子：底色（左上、右下两头的渐变，取自参考截图）、纸纹多浓、右下角的图标。
-struct Look { from: Hsla, to: Hsla, glow: Option<Hsla>, paper: f32, icon: &'static str }
-fn look(name: &str) -> Look {
-    let c = |r, g, b| theme::rgbaf(r, g, b, 1.);
-    if name == files::MEMORY {
-        Look { from: c(0x86, 0x2b, 0xd9), to: c(0x3c, 0x25, 0xa6), glow: Some(theme::rgbaf(0xd0, 0x4c, 0xe0, 0.55)), paper: 0.06, icon: "margin-bubble-fill" }
-    } else {
-        Look { from: c(0xab, 0x93, 0x95), to: c(0x8a, 0x73, 0x76), glow: None, paper: 0.2, icon: "margin-heart-fill" }
-    }
-}
-
-/// 卡片上会动的两样，按行切成细条画（GPUI 的渐变只有两头）：
-/// - 一道从左上弯到下面的折痕，左下那一片亮一点，折痕亮边、右边一道影子越往下越深；折痕慢慢来回漂（每张错开 `phase`）；
-/// - 隔一阵斜着扫过一道柔光。
-///
-/// 不在屏幕上、被系统的卡片盖着时不出帧；开了「减弱动态效果」画静止的折痕、不扫光。
-fn motion(phase: f32, radius: f32) -> impl IntoElement {
-    const CYCLE: f32 = 9.;
-    const SWEEP: f32 = 3.6;
-    const DRIFT: f32 = 14.;
-    canvas(move |bounds, window, cx| {
-        let view = window.viewport_size();
-        let covered = sheet::covered();
-        let shown = bounds.bottom() > px(0.) && bounds.top() < view.height;
-        if shown && !covered && !still() { window.request_animation_frame(); }
-        // 盖着时半秒看一眼，卡片收起后接着动（收起时 GPUI 不一定有事要画）。同时只排一个。
-        thread_local! { static WAITING: Cell<bool> = const { Cell::new(false) }; }
-        if covered && !still() && !WAITING.with(|w| w.replace(true)) {
-            window.spawn(cx, async move |cx| { cx.background_executor().timer(Duration::from_millis(500)).await; WAITING.with(|w| w.set(false)); let _ = cx.update(|window, _| window.refresh()); }).detach();
-        }
-        shown
-    }, move |bounds, shown, window, _| {
-        if !shown { return; }
-        use std::f32::consts::PI;
-        thread_local! { static START: Instant = Instant::now(); }
-        let now = if still() { 0. } else { START.with(|s| s.elapsed().as_secs_f32()) };
-        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let rows = (h * 2.).ceil().max(1.) as usize;
-        let rh = h / rows as f32;
-        let white = |alpha: f32| gpui::hsla(0., 0., 1., alpha);
-        let black = |alpha: f32| gpui::hsla(0., 0., 0., alpha);
-        // GPUI 只按矩形裁：圆角里那一截自己让开（这一行离上下边多近，两头就缩进多少）。
-        let inset = |y: f32| { let d = (radius - y.min(h - y)).max(0.); radius - (radius * radius - d * d).max(0.).sqrt() };
-        let mut across = |x0: f32, x1: f32, y0: f32, a: Hsla, b: Hsla| {
-            let cut = inset(y0 + rh / 2.);
-            let (l, r) = (x0.max(cut), x1.min(w - cut));
-            if r - l < 0.25 || x1 <= x0 { return; }
-            // 渐变照原来的两头算，裁掉的部分照比例换算颜色。
-            let mix = |t: f32| { let t = ((t - x0) / (x1 - x0)).clamp(0., 1.); gpui::hsla(a.h, a.s, a.l, a.a + (b.a - a.a) * t) };
-            let bounds = Bounds::from_corners(point(bounds.left() + px(l), bounds.top() + px(y0)), point(bounds.left() + px(r), bounds.top() + px(y0 + rh)));
-            window.paint_quad(fill(bounds, linear_gradient(90., linear_color_stop(mix(l), 0.), linear_color_stop(mix(r), 1.))));
-        };
-        // 折痕：漂移是两道不同周期的正弦叠起来，不那么机械。
-        let swing = (2. * PI * (now / DRIFT + phase)).sin() * 0.06 + (2. * PI * (now / (DRIFT * 0.62) + phase * 1.7)).sin() * 0.025;
-        let bend = 1.5 + (2. * PI * (now / (DRIFT * 1.3) + phase)).sin() * 0.15;
-        let sweep = (now + phase * CYCLE) % CYCLE / SWEEP;
-        for r in 0..rows {
-            let y0 = r as f32 * rh;
-            let v = (y0 + rh / 2.) / h;
-            let x = w * (0.03 + swing * 0.5 + (0.68 + swing) * v.powf(bend));
-            across(0., x - 6., y0, white(0.03), white(0.1));
-            across(x - 6., x, y0, white(0.1), white(0.17));
-            let shade = 0.18 * v.powi(2);
-            across(x, x + 3., y0, black(0.), black(shade));
-            across(x + 3., x + 14. + 26. * v, y0, black(shade), black(0.));
-            // 扫过的柔光：斜着、带一点弧，越往下越靠右。
-            if sweep < 1. {
-                let band = w * 0.42;
-                let peak = (PI * sweep).sin().powi(2) * 0.2;
-                let c = -band + (w + 2. * band) * sweep + (v - 0.5) * w * 0.35 - (v - 0.5).powi(2) * w * 0.5;
-                let a = peak * (PI * v).sin().sqrt();
-                across(c - band / 2., c, y0, white(0.), white(a));
-                across(c, c + band / 2., y0, white(a), white(0.));
-            }
-        }
-    }).absolute().inset_0()
-}
-
 /// 改动的日子，照参考写成 `月.日.年`（两位）。
 fn stamp(at: u64) -> String { let (y, m, d, _, _) = fdl_core::time::civil(at); format!("{m:02}.{d:02}.{:02}", y.rem_euclid(100)) }
 
-/// SOUL、MEMORY 的卡片：大写的名字、一行小字、最后改的日子、右下角的图标，不放内容。点开是整页的卡片（`sheet::file`），在那里看、改。
+/// 一份文件的整页卡片（`sheet::file`）：先看排好版的，右上角的笔切到原文改，勾一下存（`save`）。记忆还有清空。
+fn open_file(owner: &str, name: &'static str, text: String, save: Rc<dyn Fn(String)>, w: &mut Workspace, cx: &mut Context<Workspace>) {
+    let (about, empty) = about(name);
+    let clear = (name == files::MEMORY).then(|| {
+        let owner = owner.to_owned();
+        (tr("清空记忆", "Clear Memory").to_owned(), Rc::new(move || {
+            let blank = files::template(files::MEMORY, crate::settings::prefs().english).to_owned();
+            let (owner, t) = (owner.clone(), blank.clone());
+            menu::dispatch(move |w, _, cx| { if let Err(e) = save_file(&owner, files::MEMORY, t) { toast(w, &crate::localized_format!("无法清空记忆：{}", "Could not clear the memory: {}", e), cx); } cx.notify(); });
+            blank
+        }) as Rc<dyn Fn() -> String>)
+    });
+    let f = sheet::File { title: name.to_owned(), about: about.to_owned(), text, empty: empty.to_owned(), save, clear };
+    if !sheet::file(f) { toast(w, tr("无法打开", "Could not open"), cx); }
+}
+
+/// 存一份文件（交给 `menu::dispatch` 回到 GPUI）。
+fn saver(owner: &str, name: &'static str) -> Rc<dyn Fn(String)> {
+    let owner = owner.to_owned();
+    Rc::new(move |text| { let owner = owner.clone(); menu::dispatch(move |w, _, cx| {
+        if let Err(e) = save_file(&owner, name, text) { toast(w, &crate::localized_format!("无法保存：{}", "Could not save: {}", e), cx); }
+        cx.notify();
+    }) })
+}
+
+/// SOUL、MEMORY 的卡片：原生的图层画（`ios::cards`），这里只占位置、接点按。不放内容，点开再看、再改。
 fn file_card(index: usize, owner: &str, name: &'static str, cx: &mut Context<Workspace>) -> AnyElement {
     let text = file(owner, name);
-    let (about, empty) = about(name);
-    let lk = look(name);
-    let when = edited(owner, name).filter(|_| !files::blank(&text)).map(|(at, _)| stamp(at));
-    let title = name.trim_end_matches(".md");
+    let when = edited(owner, name).filter(|_| !files::blank(&text)).map(|(at, _)| stamp(at)).unwrap_or_default();
+    let kind = if name == files::MEMORY { super::super::cards::Kind::Memory } else { super::super::cards::Kind::Soul };
+    let key = if index == 0 { "marginai-card-soul" } else { "marginai-card-memory" };
     let owner = owner.to_owned();
-    let label = if name == files::MEMORY { tr("记忆", "Memory") } else { tr("设定", "Persona") };
-    div().id(SharedString::from(format!("marginai-file-{index}"))).relative().flex_1().min_w_0().h(px(142.)).rounded(px(26.)).overflow_hidden()
-        .bg(linear_gradient(135., linear_color_stop(lk.from, 0.), linear_color_stop(lk.to, 1.)))
-        .children(paper().map(|p| img(std::path::PathBuf::from(p)).absolute().inset_0().size_full().rounded(px(26.)).object_fit(ObjectFit::Cover).grayscale(true).opacity(lk.paper)))
-        .children(lk.glow.map(|g| div().absolute().inset_0().rounded(px(26.)).bg(linear_gradient(300., linear_color_stop(g, 0.), linear_color_stop(gpui::hsla(0., 0., 1., 0.), 0.45)))))
-        .child(motion(index as f32 * 0.37, 26.))
-        .child(div().absolute().inset_0().px(px(18.)).pt(px(16.)).pb(px(16.)).flex().flex_col()
-            .child(div().text_size(px(24.)).line_height(px(28.)).font_weight(FontWeight::BOLD).text_color(gpui::white()).child(title))
-            .child(div().mt(px(4.)).child(spaced("ACCESS WITH CARE", 10., 1.6, gpui::hsla(0., 0., 1., 0.55))))
-            .child(div().flex_1())
-            .child(div().flex().items_end().justify_between()
-                .child(div().font_family(theme::MONO_FONT).text_size(px(15.)).line_height(px(18.)).text_color(gpui::hsla(0., 0., 1., 0.6)).children(when))
-                .child(svg().path(SharedString::from(format!("editor-icons/{}.svg", lk.icon))).size(px(28.)).flex_none().text_color(gpui::hsla(0., 0., 1., 0.72)))))
-        .active(|d| d.opacity(0.88))
+    div().id(SharedString::from(format!("marginai-file-{index}"))).relative().flex_1().min_w_0().h(px(142.)).rounded(px(super::super::cards::RADIUS as f32))
+        .bg(theme::ca(craft::N1000, 0.06))
+        .child(super::super::cards::slot(key, kind, when))
         .on_click(cx.listener(move |w, _, window, cx| {
             window.blur(cx);
             haptic();
-            let (owner, saved) = (owner.clone(), owner.clone());
-            let save: Rc<dyn Fn(String)> = Rc::new(move |text| { let owner = saved.clone(); menu::dispatch(move |w, _, cx| {
-                if let Err(e) = save_file(&owner, name, text) { toast(w, &crate::localized_format!("无法保存：{}", "Could not save: {}", e), cx); }
-                cx.notify();
-            }) });
-            let clear = (name == files::MEMORY).then(|| {
-                let owner = owner.clone();
-                (tr("清空记忆", "Clear Memory").to_owned(), Rc::new(move || {
-                    let blank = files::template(files::MEMORY, crate::settings::prefs().english).to_owned();
-                    let (owner, t) = (owner.clone(), blank.clone());
-                    menu::dispatch(move |w, _, cx| { if let Err(e) = save_file(&owner, files::MEMORY, t) { toast(w, &crate::localized_format!("无法清空记忆：{}", "Could not clear the memory: {}", e), cx); } cx.notify(); });
-                    blank
-                }) as Rc<dyn Fn() -> String>)
-            });
-            let f = sheet::File { title: format!("{label} · {name}"), about: about.to_owned(), text: file(&owner, name), empty: empty.to_owned(), save, clear };
-            if !sheet::file(f) { toast(w, tr("无法打开", "Could not open"), cx); }
+            open_file(&owner, name, file(&owner, name), saver(&owner, name), w, cx);
         }))
         .into_any_element()
 }
 
-/// 打开身份的编辑页：名字写进 `assistants.json`，角色、气质、标志和其他写回 `IDENTITY.md`。
+/// 身份的整页卡片：`IDENTITY.md` 照几栏排（名字一栏用 `assistants.json` 里的），存的时候名字改了就改助手的名字。
 fn edit_identity(w: &mut Workspace, cx: &mut Context<Workspace>) {
     let Some(a) = open_one() else { return };
-    let id = files::Identity::parse(&file(&a.id, files::IDENTITY));
+    let mut id = files::Identity::parse(&file(&a.id, files::IDENTITY));
+    id.name = a.name.clone();
     let owner = a.id.clone();
-    let shown = sheet::identity(&a.name, &id, move |name, next| {
+    let save: Rc<dyn Fn(String)> = Rc::new(move |text: String| {
         let owner = owner.clone();
         menu::dispatch(move |w, _, cx| {
+            let name = files::Identity::parse(&text).name;
             if !name.is_empty() { change_one(|a| a.name = name); }
-            if next != files::Identity::parse(&file(&owner, files::IDENTITY)) {
-                if let Err(e) = save_file(&owner, files::IDENTITY, next.render()) { toast(w, &crate::localized_format!("无法保存：{}", "Could not save: {}", e), cx); }
-            }
+            if let Err(e) = save_file(&owner, files::IDENTITY, text) { toast(w, &crate::localized_format!("无法保存：{}", "Could not save: {}", e), cx); }
             cx.notify();
         });
     });
-    if !shown { toast(w, tr("无法打开编辑", "Could not open the editor"), cx); }
+    open_file(&a.id, files::IDENTITY, id.render(), save, w, cx);
 }
 
 /// 身份（`IDENTITY.md`）直接摆出来：名字、角色那一行、VIBE 和气质，右边一圈是标志 emoji；底下一颗整宽的「编辑」。

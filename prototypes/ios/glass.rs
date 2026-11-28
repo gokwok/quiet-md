@@ -58,6 +58,7 @@ thread_local! { static ALLOWED: std::cell::Cell<bool> = const { std::cell::Cell:
 /// （它的元素已经不在画面里）。
 pub fn begin(allowed: bool, window: &Window) {
     super::shot::attach(window);
+    super::cards::begin(allowed, window);
     ALLOWED.with(|a| a.set(allowed));
     PANES.with(|p| for pane in p.borrow_mut().iter_mut() { pane.seen = false; if !allowed { pane.set_shown(false); } });
     window.on_next_frame(|_, _| PANES.with(|p| for pane in p.borrow_mut().iter_mut() { if !pane.seen { pane.set_shown(false); } }));

@@ -14,6 +14,7 @@ pub mod margin;
 pub mod imagine;
 pub mod info;
 pub mod card;
+pub mod cards;
 pub mod cmdmenu;
 pub mod editmenu;
 pub mod editor_surface;
@@ -55,8 +56,6 @@ mod washi;
 pub fn asset(path: &str) -> Option<&'static [u8]> {
     match path {
         "editor-icons/imagine.svg" => Some(include_bytes!("glyphs/imagine.svg")),
-        "editor-icons/margin-heart-fill.svg" => Some(include_bytes!("glyphs/heart-fill.svg")),
-        "editor-icons/margin-bubble-fill.svg" => Some(include_bytes!("glyphs/bubble-fill.svg")),
         "editor-icons/margin-fingerprint.svg" => Some(include_bytes!("glyphs/fingerprint.svg")),
         "editor-icons/margin-sliders.svg" => Some(include_bytes!("glyphs/sliders.svg")),
         _ => None,

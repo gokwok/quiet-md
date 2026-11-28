@@ -140,11 +140,12 @@ impl Files {
     }
 }
 
-/// `IDENTITY.md` 的几栏：角色（名字下面那行）、气质、标志（一个 emoji），其余原样留着（`notes`）。
-/// 写出来是 `- Character: …` 这样的列表（英文键，模型和旧版都读得懂）；读的时候中英文的键、`**加粗**`、全角冒号都认。
+/// `IDENTITY.md` 的几栏：名字、角色（名字下面那行）、气质、标志（一个 emoji），其余原样留着（`notes`）。
+/// 写出来是 `- **Name:** …` 这样的列表（英文键，模型和旧版都读得懂）；读的时候中英文的键、`**加粗**`、全角冒号都认。
+/// 名字以 `assistants.json` 为准：设置页打开时换成那边的，用户在这里改了再写回去。
 /// 没有一栏、只有一行字的旧文件：那行算气质；多行的整段留在 `notes`。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Identity { pub character: String, pub vibe: String, pub emoji: String, pub notes: String }
+pub struct Identity { pub name: String, pub character: String, pub vibe: String, pub emoji: String, pub notes: String }
 
 impl Identity {
     pub fn parse(text: &str) -> Identity {
@@ -156,6 +157,7 @@ impl Identity {
             let field = l.split_once([':', '：']).and_then(|(k, v)| {
                 let k = k.trim().to_lowercase();
                 let slot = match k.as_str() {
+                    "name" | "名字" => &mut id.name,
                     "character" | "creature" | "角色" | "是什么" => &mut id.character,
                     "vibe" | "气质" => &mut id.vibe,
                     "emoji" | "signature emoji" | "标志" => &mut id.emoji,
@@ -173,9 +175,9 @@ impl Identity {
     /// 写回 `IDENTITY.md`：空的栏不写，`notes` 跟在后面。
     pub fn render(&self) -> String {
         let mut s = String::new();
-        for (k, v) in [("Character", &self.character), ("Vibe", &self.vibe), ("Emoji", &self.emoji)] {
+        for (k, v) in [("Name", &self.name), ("Character", &self.character), ("Vibe", &self.vibe), ("Emoji", &self.emoji)] {
             let v = v.trim().replace('\n', " ");
-            if !v.is_empty() { s += &format!("- {k}: {v}\n"); }
+            if !v.is_empty() { s += &format!("- **{k}:** {v}\n"); }
         }
         let notes = self.notes.trim();
         if !notes.is_empty() { if !s.is_empty() { s += "\n"; } s += notes; s += "\n"; }
@@ -242,8 +244,9 @@ mod tests {
 
     #[test]
     fn identity_fields_round_trip() {
-        let id = Identity::parse("- **Character:** 红帽子的龙\n- 气质：高傲自信\n- Emoji: 🐉\n\n# 口头禅\n哼。\n");
-        assert_eq!((id.character.as_str(), id.vibe.as_str(), id.emoji.as_str(), id.notes.as_str()), ("红帽子的龙", "高傲自信", "🐉", "# 口头禅\n哼。"));
+        let id = Identity::parse("- **Name:** 菲娜\n- **Character:** 红帽子的龙\n- 气质：高傲自信\n- Emoji: 🐉\n\n# 口头禅\n哼。\n");
+        assert_eq!((id.name.as_str(), id.character.as_str(), id.vibe.as_str(), id.emoji.as_str(), id.notes.as_str()), ("菲娜", "红帽子的龙", "高傲自信", "🐉", "# 口头禅\n哼。"));
+        assert!(id.render().starts_with("- **Name:** 菲娜\n- **Character:** 红帽子的龙\n"));
         assert_eq!(Identity::parse(&id.render()), id);
         // 旧的一行字：算气质；多行的留着。
         assert_eq!(Identity::parse("说话像老派的图书管理员。\n").vibe, "说话像老派的图书管理员。");

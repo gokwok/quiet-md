@@ -45,7 +45,7 @@ pub const TOOLS: &str = "## Tools in This Conversation\n\
         and a <keep/> left as it is keeps that block untouched. Use replace_text to change a few words and update_blocks to rewrite whole blocks. \
         Don't change anything the user didn't ask you to change, and afterwards say briefly what you changed.\n\n\
         Runtime files (SPACE.md, SOUL.md, IDENTITY.md, USER.md, MEMORY.md) are plain text: read one with read_file and change it with edit_file \
-        (replace the whole file, swap words, or append a line). Your name and avatar are set in the app, not in IDENTITY.md. \
+        (replace the whole file, swap words, or append a line). Your name and avatar are set in the app: the Name line in IDENTITY.md mirrors the name, and changing it there does not rename you. \
         To remember something, append one line to MEMORY.md with edit_file; to recall, load the memory namespace and use memory_search, \
         which searches MEMORY.md and your earlier conversations with the user in this space. read_conversation (also in the memory namespace) \
         pages back through this conversation's original turns, including the ones compacted into a summary.\n\n\
