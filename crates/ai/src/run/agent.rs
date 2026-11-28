@@ -2,7 +2,8 @@
 //! 工具是读的（`tools`）和写的（`write`），一轮可以调好几个。最多 `rounds` 轮（助手的核心配置，默认 `ROUNDS`），到了就不再给工具，让它照已经读到的回答。
 //!
 //! 一轮的调用照顺序做：要用户先点头的（`write::confirm`）单独交出 `Act::Confirm`，它前后不用问的成批交出 `Act::Use`；
-//! 都有了结果（不同意的结果是 `write::DECLINED`）才照原来的顺序交回模型、问下一轮。
+//! `load_tools` 核心自己答（`deferred`），不交给宿主；都有了结果（不同意的结果是 `write::DECLINED`）才照原来的顺序交回模型、问下一轮。
+//! 给模型的工具照 `deferred::offered`：延迟加载的组加载过才给完整定义，加载过的这次 run 一直在。
 //!
 //! 系统提示词照 `prompt` 拼：基础提示词、工具段、助手设定和 `SPACE.md`、现场（空间概况和这句话附带的资源，只给个开头、要更多自己去读）。
 //!
@@ -12,33 +13,36 @@ use serde_json::{Value, json};
 
 use std::collections::VecDeque;
 
-use super::{Act, Call, Core, Reply, Role, Shaped, Shelf, Turn, prompt, tools, write};
+use std::collections::BTreeSet;
+
+use super::{Act, Call, Core, Reply, Role, Shaped, Shelf, Turn, deferred, prompt, write};
 
 /// 默认最多几轮工具调用。
 pub const ROUNDS: usize = 8;
 
-/// `queue`：这一轮还没做的调用；`done`：做完的（照顺序）。
-pub struct Agent { limit: usize, messages: Vec<Value>, rounds: usize, queue: VecDeque<Call>, done: Vec<(Call, String)> }
+/// `queue`：这一轮还没做的调用；`done`：做完的（照顺序）；`loaded`：这次 run 加载过的几组工具。
+pub struct Agent { limit: usize, messages: Vec<Value>, rounds: usize, queue: VecDeque<Call>, done: Vec<(Call, String)>, loaded: BTreeSet<String> }
 
 impl Agent {
-    pub fn new(limit: usize) -> Agent { Agent { limit: limit.max(1), messages: vec![], rounds: 0, queue: VecDeque::new(), done: vec![] } }
+    pub fn new(limit: usize) -> Agent { Agent { limit: limit.max(1), messages: vec![], rounds: 0, queue: VecDeque::new(), done: vec![], loaded: BTreeSet::new() } }
 
     /// 这一轮接着做什么：排头要问用户就问；不然把到下一个要问的为止的那几样一起交出去；都做完了交回模型。
     fn next(&mut self, shelf: &Shelf) -> Act {
+        while self.queue.front().is_some_and(|c| c.name == deferred::LOAD) {
+            let c = self.queue.pop_front().unwrap();
+            let out = deferred::load(shelf, &mut self.loaded, &c.args);
+            self.done.push((c, out));
+        }
         if let Some(summary) = self.queue.front().and_then(|c| write::confirm(shelf, c)) { return Act::Confirm { call: self.queue.pop_front().unwrap(), summary }; }
-        let n = self.queue.iter().position(|c| write::confirm(shelf, c).is_some()).unwrap_or(self.queue.len());
+        let n = self.queue.iter().position(|c| c.name == deferred::LOAD || write::confirm(shelf, c).is_some()).unwrap_or(self.queue.len());
         if n > 0 { return Act::Use(self.queue.drain(..n).collect()); }
         for (c, out) in std::mem::take(&mut self.done) { self.messages.push(json!({ "role": "tool", "tool_call_id": c.id, "content": out })); }
-        Act::Ask(self.body())
+        Act::Ask(self.body(shelf))
     }
 
-    fn body(&self) -> Value {
+    fn body(&self, shelf: &Shelf) -> Value {
         let mut body = json!({ "messages": self.messages });
-        if self.rounds < self.limit {
-            let mut defs = tools::defs();
-            if let (Some(all), Value::Array(more)) = (defs.as_array_mut(), write::defs()) { all.extend(more); }
-            body["tools"] = defs;
-        }
+        if self.rounds < self.limit { body["tools"] = deferred::offered(shelf, &self.loaded); }
         body
     }
 }
@@ -58,8 +62,8 @@ impl Core for Agent {
             self.messages.push(json!({ "role": role, "content": content }));
         }
         self.messages.push(json!({ "role": "user", "content": tagged(input, shelf.now) }));
-        (self.rounds, self.queue, self.done) = (0, VecDeque::new(), vec![]);
-        Act::Ask(self.body())
+        (self.rounds, self.queue, self.done, self.loaded) = (0, VecDeque::new(), vec![], BTreeSet::new());
+        Act::Ask(self.body(shelf))
     }
 
     fn reply(&mut self, shelf: &Shelf, reply: Reply) -> Act {

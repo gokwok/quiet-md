@@ -139,7 +139,7 @@ fn unique(doc: &Document) {
 fn write_tools_always_offered() {
     let mut lib = Lib::new();
     let shelf = lib.shelf();
-    // 没有只读：读的八样加写的十一样，提示里说了能改、危险的几样会先问。
+    // 没有只读：读的七样（回想要先加载）、写的十一样和 load_tools，提示里说了能改、危险的几样会先问。
     let Act::Ask(body) = agent::Agent::new(4).begin("改一下", &[], &shelf) else { panic!() };
     let names: Vec<&str> = body["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
     assert_eq!(names.len(), 19);

@@ -18,6 +18,7 @@
 pub mod agent;
 pub mod changes;
 pub mod chat;
+pub mod deferred;
 pub mod prompt;
 pub mod tavern;
 pub mod tools;

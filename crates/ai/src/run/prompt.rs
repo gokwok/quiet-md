@@ -1,6 +1,6 @@
 //! Agent 核心的系统提示词，几层的顺序固定（越稳定的越靠前，前缀才吃得到缓存）：
 //! 1. 基础提示词 `prompt/base.md`（英文，编进 App，用户看不到也改不了），填上 `{{name}}`（助手的名字）和 `{{model}}`（用户选的模型的显示名）；
-//! 2. 工具段：这次有哪些工具、怎么用；
+//! 2. 工具段：这次有哪些工具、怎么用，几组工具哪些要先 `load_tools`（`deferred::listing`）；
 //! 3. 运行时文件：助手的名字，`SOUL.md`、`IDENTITY.md`、`USER.md`、`MEMORY.md`（`crate::files`）和空间的 `SPACE.md`；空的写 (empty)，
 //!    每份太长只放开头，提示用 `read_file` 读全文。用户和助手都能改，所以排在工具后面；
 //! 4. 现场：空间概况（篇数和最近改过的几篇，带标识）、这句话附带的资源（只给个开头，要更多自己去读）。
@@ -28,8 +28,9 @@ pub fn base(shelf: &Shelf) -> String {
 
 /// 第 2 层：工具（读的、写的都有；难撤销的几样由应用先问用户）。
 pub const TOOLS: &str = "## Tools in This Conversation\n\
-        Only the tools in this request's tool list exist right now. Anything else these instructions mention that is not in the list \
-        (such as read_conversation, load_tools, your computer, or margin-docs/) is not available yet: \
+        Only the tools in this request's tool list exist right now, plus the deferred namespaces listed at the end of this section \
+        (call load_tools to get their tools). Anything else these instructions mention that is in neither \
+        (such as read_conversation, your computer, or margin-docs/) is not available yet: \
         don't claim to use it, and tell the user plainly when a task needs it.\n\n\
         To look around the space: list_folder (folders and an overview of the space), search (find documents, or search inside one), \
         read_document (read a document, or SPACE.md), list_tasks (tasks and reminders), backlinks (who links to a document), list_trash (recently deleted). \
@@ -42,8 +43,8 @@ pub const TOOLS: &str = "## Tools in This Conversation\n\
         Don't change anything the user didn't ask you to change, and afterwards say briefly what you changed.\n\n\
         Runtime files (SPACE.md, SOUL.md, IDENTITY.md, USER.md, MEMORY.md) are plain text: read one with read_file and change it with edit_file \
         (replace the whole file, swap words, or append a line). Your name and avatar are set in the app, not in IDENTITY.md. \
-        To remember something, append one line to MEMORY.md with edit_file; to recall, use memory_search, which searches MEMORY.md \
-        and your earlier conversations with the user in this space.\n\n\
+        To remember something, append one line to MEMORY.md with edit_file; to recall, load the memory namespace and use memory_search, \
+        which searches MEMORY.md and your earlier conversations with the user in this space.\n\n\
         Moving documents or folders to the trash, and deleting five or more blocks in one update_blocks call, first show the user a confirmation card. \
         Just make the call; the app asks for you. If the user declines, the result says so: leave it undone and don't try another way around it.\n\n\
         When the user asks for a picture, use generate_image: write the prompt as English tags, pass me=true when you draw yourself, \
@@ -58,6 +59,9 @@ fn section(name: &str, text: &str, cap: usize, about: &str) -> String {
     if t.chars().count() > cap { s += &format!("\n({name} is long and this is only the beginning; read all of it with read_file(\"{name}\").)\n"); }
     s
 }
+
+/// 第 2 层整段：说明，加上几组工具（延迟加载的标出来）。
+pub fn tools(shelf: &Shelf) -> String { format!("{TOOLS}\nTool namespaces:\n{}", super::deferred::listing(shelf)) }
 
 /// 第 3 层：运行时文件。
 pub fn files(shelf: &Shelf) -> String {
@@ -106,5 +110,5 @@ pub fn context(shelf: &Shelf) -> String {
 
 /// 整份系统提示词：四层照顺序，空行隔开。
 pub fn system(shelf: &Shelf) -> String {
-    [base(shelf), TOOLS.to_owned(), files(shelf), context(shelf)].iter().map(|s| s.trim_end()).collect::<Vec<_>>().join("\n\n") + "\n"
+    [base(shelf), tools(shelf), files(shelf), context(shelf)].iter().map(|s| s.trim_end()).collect::<Vec<_>>().join("\n\n") + "\n"
 }

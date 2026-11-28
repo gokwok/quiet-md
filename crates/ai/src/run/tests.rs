@@ -427,3 +427,35 @@ fn user_messages_carry_time_tags() {
     assert_eq!(Shelf { zone: String::new(), offset: 5 * 3600 + 1800, ..shelf() }.stamp(taipei(2024, 2, 29, 4, 0)), "[Thu 2024-02-29 01:30 UTC+05:30]");
     assert_eq!(s.stamp(0), "");
 }
+
+/// 延迟加载：没加载时 tools 里没有 memory_search、工具段标了 [deferred]；同一轮里 load_tools 核心自己答、前后的调用照顺序，
+/// 下一轮起有完整定义、没了 load_tools；加载过的一直在。不认得的组说能加载哪几组。
+#[test]
+fn deferred_tools_load_on_demand() {
+    let s = shelf();
+    let names = |body: &Value| body["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let script = vec![
+        Reply { text: String::new(), calls: vec![call("c1", "load_tools", r#"{"namespace":"nope"}"#), call("c2", "list_trash", "{}"), call("c3", "load_tools", r#"{"namespace":"memory"}"#), call("c4", "list_tasks", "{}")] },
+        Reply { text: String::new(), calls: vec![call("c5", "memory_search", r#"{"query":"周报"}"#)] },
+        Reply { text: "好".into(), calls: vec![] },
+    ];
+    let (_, asks, used) = drive(&mut agent::Agent::new(agent::ROUNDS), &s, "还记得吗", script);
+    let first = names(&asks[0]);
+    assert!(!first.iter().any(|n| n == "memory_search") && first.iter().any(|n| n == "load_tools") && first.iter().any(|n| n == "read_file"));
+    let sys = asks[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(sys.contains("- memory [deferred: use load_tools to load full schema]: memory_search") && sys.contains("- space: ") && !sys.contains("- space [deferred"));
+    // load_tools 不交给宿主。
+    assert_eq!(used, ["查看最近删除", "查看待办", "回想「周报」"]);
+    let msgs = asks[1]["messages"].as_array().unwrap();
+    let tool_ids: Vec<&str> = msgs.iter().filter(|m| m["role"] == "tool").map(|m| m["tool_call_id"].as_str().unwrap()).collect();
+    assert_eq!(tool_ids, ["c1", "c2", "c3", "c4"]);
+    let content = |id: &str| msgs.iter().find(|m| m["tool_call_id"] == id).unwrap()["content"].as_str().unwrap().to_owned();
+    assert!(content("c1").contains("没有叫「nope」的一组") && content("c1").contains("memory"));
+    assert!(content("c3").starts_with("加载好了「memory」") && content("c3").contains("- memory_search："));
+    let second = names(&asks[1]);
+    assert!(second.iter().any(|n| n == "memory_search") && !second.iter().any(|n| n == "load_tools"));
+    assert!(names(&asks[2]).iter().any(|n| n == "memory_search"));
+    // 新的一次 run 又是没加载的。
+    let (_, asks, _) = drive(&mut agent::Agent::new(agent::ROUNDS), &s, "再来", vec![Reply { text: "好".into(), calls: vec![] }]);
+    assert!(!names(&asks[0]).iter().any(|n| n == "memory_search"));
+}
