@@ -73,7 +73,7 @@ fn agent_loops_through_tools() {
     assert_eq!(text, "本周完成了**导出**。");
     assert_eq!(used, ["搜索「导出」", "读取《周报》"]);
     assert_eq!(asks.len(), 3);
-    assert!(asks.iter().all(|a| a["tools"].as_array().is_some_and(|t| t.len() == 16)));
+    assert!(asks.iter().all(|a| a["tools"].as_array().is_some_and(|t| t.len() == 18)));
     // 最后一份请求里：系统、用户、助手调用、工具结果、助手调用、工具结果。
     let msgs = asks[2]["messages"].as_array().unwrap();
     let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
@@ -124,7 +124,9 @@ fn resources_fill_context() {
 fn both_cores_carry_guide_persona_and_resources() {
     let mut s = shelf();
     s.guide = "这里放读书笔记，用简体中文回答。".into();
+    // 设定（`SOUL.md`）：Agent 读运行时文件，酒馆照旧读 `{{description}}`，宿主两处填同一份。
     s.assistant = crate::tavern::assemble::Identity { name: "小书童".into(), description: "说话像一位老派的图书管理员。".into() };
+    s.files.soul = s.assistant.description.clone();
     s.attached = vec![focus(None)];
     let (_, asks, _) = drive(&mut agent::Agent::new(agent::ROUNDS), &s, "总结", vec![Reply { text: "好".into(), calls: vec![] }]);
     let sys = asks[0]["messages"][0]["content"].as_str().unwrap().to_owned();
@@ -279,9 +281,15 @@ fn read_document_pages_outlines_and_space_md() {
     s.guide = format!("# 空间说明\n\n{}", "长".repeat(prompt::GUIDE + 50));
     assert!(tool(&s, "read_document", r#"{"id":"space.md"}"#).ends_with(&"长".repeat(prompt::GUIDE + 50)));
     let sys = prompt::system(&s);
-    assert!(sys.contains("read_document(\"SPACE.md\")") && !sys.contains(&"长".repeat(prompt::GUIDE)), "系统提示词里只放开头");
+    assert!(sys.contains("read_file(\"SPACE.md\")") && !sys.contains(&"长".repeat(prompt::GUIDE)), "系统提示词里只放开头");
     s.guide = "短说明".into();
     assert!(!prompt::system(&s).contains("SPACE.md is long"));
+    // 运行时文件：读原文，空的说空的，不认得的说能读哪几份。
+    s.files.soul = "说话温和。".into();
+    assert!(tool(&s, "read_file", r#"{"file":"soul.md"}"#).ends_with("说话温和。"));
+    assert!(tool(&s, "read_file", r#"{"file":"SPACE.md"}"#).ends_with("短说明"));
+    assert_eq!(tool(&s, "read_file", r#"{"file":"USER.md"}"#), "USER.md 现在是空的。");
+    assert!(tool(&s, "read_file", r#"{"file":"notes.md"}"#).starts_with("错误：没有运行时文件「notes.md」"));
 }
 
 #[test]
@@ -351,12 +359,13 @@ fn agent_runs_read_tools_over_rounds() {
     assert!(sys.contains("list_tasks") && sys.contains("block id") && sys.contains("confirmation card") && !sys.contains("read-only"));
 }
 
-/// 系统提示词的几层照顺序：基础提示词（原文完整，占位符已换）、工具、设定和 SPACE.md、现场。用户写的 `{{…}}` 不换。
+/// 系统提示词的几层照顺序：基础提示词（原文完整，占位符已换）、工具、运行时文件、现场。用户写的 `{{…}}` 不换。
 #[test]
 fn system_prompt_layers_in_order() {
     let mut s = shelf();
     s.model = "Claude Opus".into();
-    s.assistant = crate::tavern::assemble::Identity { name: "小书童".into(), description: "说话像老派的图书管理员，{{model}} 原样。".into() };
+    s.assistant = crate::tavern::assemble::Identity { name: "小书童".into(), description: String::new() };
+    s.files = crate::files::Files { soul: "说话像老派的图书管理员，{{model}} 原样。".into(), user: "我叫小周。".into(), ..Default::default() };
     s.guide = "周报放在「工作 / 周报」。".into();
     s.attached = vec![focus(None)];
     let sys = prompt::system(&s);
@@ -366,12 +375,15 @@ fn system_prompt_layers_in_order() {
     assert!(sys.starts_with(base.trim_end()), "基础提示词在最前面、原文完整");
     assert!(prompt::BASE.contains("{{model}}") && prompt::BASE.starts_with("## Who You Are") && prompt::BASE.trim_end().ends_with("Do not emit any commentary text."));
     let at = |needle: &str| sys.find(needle).unwrap_or_else(|| panic!("没有「{needle}」"));
-    let order = [at("## Commentary"), at("## Tools in This Conversation"), at("## Your Persona"), at("Your name is 小书童."), at("## SPACE.md"), at("## Right Now"), at("《周报》(id: a). It begins")];
+    let order = [at("## Commentary"), at("## Tools in This Conversation"), at("## Your Runtime Files"), at("Your name is 小书童."), at("### SOUL.md\n说话像老派"), at("### IDENTITY.md\n(empty)"), at("### USER.md\n我叫小周。"), at("### SPACE.md\nWhat the user wrote"), at("## Right Now"), at("《周报》(id: a). It begins")];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
     assert!(sys.contains("{{model}} 原样"));
     // 没设定、没选模型：只有名字，模型有个说法。
     let plain = prompt::system(&Shelf { assistant: Default::default(), ..shelf() });
-    assert!(plain.contains("Your name is Margin.") && plain.contains("running on an AI model") && !plain.contains("## SPACE.md"));
+    assert!(plain.contains("Your name is Margin.") && plain.contains("running on an AI model") && plain.contains("### SPACE.md\n(empty)"));
+    // 太长的只放开头，提示用 read_file。
+    let long = prompt::system(&Shelf { files: crate::files::Files { user: "长".repeat(prompt::FILE + 1), ..Default::default() }, ..shelf() });
+    assert!(long.contains("USER.md is long") && long.contains("read_file(\"USER.md\")"));
 }
 
 /// 用户的每句话（历史里的和这次的）前面带时间标签，星期几对；助手的话不带，系统提示词里没有时间。

@@ -86,6 +86,8 @@ pub fn dir() -> PathBuf {
         }
         // 写作设置里的助手卡片变成 MarginAI 的助手。
         match fdl_ai::assistants::migrate(&fdl_ai::global::dir()) { Ok(0) => {} Ok(n) => log::info!("MarginAI: {n} writing cards became assistants"), Err(e) => log::warn!("MarginAI: could not migrate writing cards: {e}") }
+        // 助手旧的「设定」搬进它的 SOUL.md；还没有 USER.md 时拿写作设置的人设当初稿。
+        match fdl_ai::files::migrate(&fdl_ai::global::dir()) { Ok(0) => {} Ok(n) => log::info!("MarginAI: moved {n} personas into SOUL.md"), Err(e) => log::warn!("MarginAI: could not move personas into SOUL.md: {e}") }
     });
     fdl_ai::global::dir()
 }
@@ -169,7 +171,7 @@ fn start(ed: &mut Editor, input: String, cx: &mut Context<Editor>) {
     let preset_name = if s.preset.is_empty() { String::new() } else { library::display_name(&preset, &s.preset) };
     // 助手：「/」卡片自己选的那个（MarginAI › 助手），只用名字和设定。
     let char = super::assistant::list::all().resolve(&[Some(&s.assistant)]).clone();
-    let char = library::Card { id: char.id, name: char.name, description: char.description };
+    let char = library::Card { description: char.soul(&dir), id: char.id, name: char.name };
     let persona = s.persona().clone();
     let turns = history::turns(&ed.core.doc, anchor, &record::dir());
     // `civil` 自己按本地时区换算。

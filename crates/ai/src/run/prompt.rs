@@ -1,18 +1,22 @@
 //! Agent 核心的系统提示词，几层的顺序固定（越稳定的越靠前，前缀才吃得到缓存）：
 //! 1. 基础提示词 `prompt/base.md`（英文，编进 App，用户看不到也改不了），填上 `{{name}}`（助手的名字）和 `{{model}}`（用户选的模型的显示名）；
 //! 2. 工具段：这次有哪些工具、怎么用；
-//! 3. 用户能改的：助手的名字和设定、空间的 `SPACE.md`（太长只放开头，全文用 `read_document("SPACE.md")`）；
+//! 3. 运行时文件：助手的名字，`SOUL.md`、`IDENTITY.md`、`USER.md`（`crate::files`）和空间的 `SPACE.md`；空的写 (empty)，
+//!    每份太长只放开头，提示用 `read_file` 读全文。用户和助手都能改，所以排在工具后面；
 //! 4. 现场：空间概况（篇数和最近改过的几篇，带标识）、这句话附带的资源（只给个开头，要更多自己去读）。
 //!
 //! 不放时间：用户的每句话自己带时间标签（`Shelf::stamp`，Agent 拼消息时加）。
 //!
-//! 占位符只在基础提示词里换：设定、`SPACE.md`、文档里写的 `{{…}}` 原样留着。基础提示词以外的几层也用英文，文档标题照样写成《》。
+//! 占位符只在基础提示词里换：运行时文件、文档里写的 `{{…}}` 原样留着。基础提示词以外的几层也用英文，文档标题照样写成《》。
+use super::tools::SPACE_MD;
 use super::{Attached, Shelf, clip};
 
 /// 基础提示词（v2）。
 pub const BASE: &str = include_str!("prompt/base.md");
 /// 系统提示词里的 `SPACE.md` 最多放几个字。
 pub const GUIDE: usize = 2000;
+/// 系统提示词里的 `SOUL.md`、`IDENTITY.md`、`USER.md` 各最多放几个字。
+pub const FILE: usize = 2000;
 
 /// 第 1 层：基础提示词，填好名字和模型。
 pub fn base(shelf: &Shelf) -> String {
@@ -23,7 +27,7 @@ pub fn base(shelf: &Shelf) -> String {
 /// 第 2 层：工具（读的、写的都有；难撤销的几样由应用先问用户）。
 pub const TOOLS: &str = "## Tools in This Conversation\n\
         Only the tools in this request's tool list exist right now. Anything else these instructions mention that is not in the list \
-        (such as memory_search, read_conversation, load_tools, your computer, margin-docs/, or runtime files other than SPACE.md) is not available yet: \
+        (such as memory_search, read_conversation, load_tools, your computer, margin-docs/, or MEMORY.md) is not available yet: \
         don't claim to use it, and tell the user plainly when a task needs it.\n\n\
         To look around the space: list_folder (folders and an overview of the space), search (find documents, or search inside one), \
         read_document (read a document, or SPACE.md), list_tasks (tasks and reminders), backlinks (who links to a document), list_trash (recently deleted). \
@@ -34,22 +38,32 @@ pub const TOOLS: &str = "## Tools in This Conversation\n\
         SPACE.md can be edited with the first three as well. Read before you edit and use the block ids you read; new blocks carry no block id, \
         and a <keep/> left as it is keeps that block untouched. Use replace_text to change a few words and update_blocks to rewrite whole blocks. \
         Don't change anything the user didn't ask you to change, and afterwards say briefly what you changed.\n\n\
+        Runtime files (SPACE.md, SOUL.md, IDENTITY.md, USER.md) are plain text: read one with read_file and change it with edit_file \
+        (replace the whole file, swap words, or append a line). Your name and avatar are set in the app, not in IDENTITY.md.\n\n\
         Moving documents or folders to the trash, and deleting five or more blocks in one update_blocks call, first show the user a confirmation card. \
         Just make the call; the app asks for you. If the user declines, the result says so: leave it undone and don't try another way around it.\n\n\
         When the user asks for a picture, use generate_image: write the prompt as English tags, pass me=true when you draw yourself, \
         and pass doc and a position to put it in a document (otherwise it appears in the conversation). Each image takes a while and spends the user's credits, \
         so don't draw unless asked.\n";
 
-/// 第 3 层：用户能改的（助手的名字和设定、`SPACE.md`）。
+/// 一份运行时文件在系统提示词里的样子：空的写 (empty)，太长只放开头。
+fn section(name: &str, text: &str, cap: usize, about: &str) -> String {
+    let t = text.trim();
+    if t.is_empty() { return format!("\n### {name}\n(empty)\n"); }
+    let mut s = format!("\n### {name}\n{about}{}\n", clip(t, cap));
+    if t.chars().count() > cap { s += &format!("\n({name} is long and this is only the beginning; read all of it with read_file(\"{name}\").)\n"); }
+    s
+}
+
+/// 第 3 层：运行时文件。
 pub fn files(shelf: &Shelf) -> String {
-    let mut s = format!("## Your Persona\nYour name is {}.\n", shelf.name());
-    let desc = shelf.assistant.description.trim();
-    if !desc.is_empty() { s += &format!("\n{desc}\n"); }
-    let guide = shelf.guide.trim();
-    if !guide.is_empty() {
-        s += &format!("\n## SPACE.md\nWhat the user wrote for you about this space:\n\n{}\n", clip(guide, GUIDE));
-        if guide.chars().count() > GUIDE { s += "\n(SPACE.md is long and this is only the beginning; read all of it with read_document(\"SPACE.md\").)\n"; }
-    }
+    use crate::files::{IDENTITY, SOUL, USER};
+    let f = &shelf.files;
+    let mut s = format!("## Your Runtime Files\nYour name is {}.\n", shelf.name());
+    s += &section(SOUL, &f.soul, FILE, "");
+    s += &section(IDENTITY, &f.identity, FILE, "");
+    s += &section(USER, &f.user, FILE, "");
+    s += &section(SPACE_MD, &shelf.guide, GUIDE, "What the user wrote for you about this space:\n\n");
     s
 }
 

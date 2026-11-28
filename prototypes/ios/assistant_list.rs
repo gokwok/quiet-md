@@ -8,6 +8,7 @@
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use fdl_ai::assistants::{Assistant, Assistants, Core, Kind, Model};
+use fdl_ai::files;
 use fdl_ai::global::{self, Place};
 use fdl_ai::tavern::library::{self, Settings};
 use gpui::{prelude::FluentBuilder, *};
@@ -44,6 +45,8 @@ thread_local! {
     static DRAFT: RefCell<Option<(String, Draft)>> = const { RefCell::new(None) };
     /// 第几次画（重画、放弃就加一，晚到的不要）。
     static DRAW_RUN: Cell<u64> = const { Cell::new(0) };
+    /// 读过的运行时文件（助手标识、文件名 → 原文），进页面时清掉重读。
+    static FILES: RefCell<HashMap<(String, &'static str), String>> = RefCell::new(HashMap::new());
 }
 
 enum Draft { Drawing, Ready(Arc<Image>, Vec<u8>) }
@@ -68,7 +71,17 @@ fn open_one() -> Option<Assistant> { all().get(&editing()).cloned() }
 fn change_one(f: impl FnOnce(&mut Assistant)) { let id = editing(); change(|a| if let Some(x) = a.get_mut(&id) { f(x); }); }
 
 /// 进助手的两页都重读一次（另一台设备可能改过）。
-pub fn opened() { ALL.with(|a| *a.borrow_mut() = Some(Assistants::load(&dir()))); }
+pub fn opened() { ALL.with(|a| *a.borrow_mut() = Some(Assistants::load(&dir()))); FILES.with(|f| f.borrow_mut().clear()); }
+
+/// 助手的一份运行时文件（`USER.md` 不分助手），读过的不再读。
+fn file(id: &str, name: &'static str) -> String {
+    FILES.with(|f| f.borrow_mut().entry((id.to_owned(), name)).or_insert_with(|| files::read(&dir(), id, name)).clone())
+}
+fn save_file(id: &str, name: &'static str, text: String) -> Result<(), String> {
+    files::write(&dir(), id, name, &text).map_err(|e| e.to_string())?;
+    FILES.with(|f| f.borrow_mut().clear());
+    Ok(())
+}
 
 pub fn title() -> &'static str { open_one().map_or("", |a| intern(&a.name)) }
 
@@ -125,11 +138,11 @@ fn set_place(w: &mut Workspace, place: Place, cx: &mut Context<Workspace>) {
 
 // ---- 列表
 
-/// 助手：一张卡片，一行一个（头像、名字、设定的第一行），最后「添加助手」。
+/// 助手：一张卡片，一行一个（头像、名字、设定 `SOUL.md` 的第一行），最后「添加助手」；下面是所有助手共用的「关于我」（`USER.md`）。
 pub fn page(cx: &mut Context<Workspace>) -> AnyElement {
     let mut rows: Vec<AnyElement> = all().list.iter().map(|a| {
         let id = a.id.clone();
-        let sub = first_line(&a.description);
+        let sub = first_line(&file(&a.id, files::SOUL));
         div().id(SharedString::from(format!("marginai-assistant-{}", a.id))).w_full().min_h(px(64.)).px(px(18.)).py(px(10.)).flex().items_center().gap(px(12.))
             .active(|d| d.bg(Theme::fill_pressed()))
             .child(face(a, 40.))
@@ -141,7 +154,9 @@ pub fn page(cx: &mut Context<Workspace>) -> AnyElement {
             .into_any_element()
     }).collect();
     rows.push(add_row("marginai-add", tr("添加助手", "Add Assistant"), add, cx));
-    div().w_full().pt(px(18.)).pb(px(24.)).child(general::card(rows)).into_any_element()
+    div().w_full().pt(px(18.)).pb(px(24.)).flex().flex_col().gap(px(32.)).child(general::card(rows))
+        .child(file_text("marginai-user-md", tr("关于我", "About Me"), "", files::USER, cx))
+        .into_any_element()
 }
 
 fn show(w: &mut Workspace, id: String, cx: &mut Context<Workspace>) {
@@ -176,6 +191,8 @@ fn duplicate(w: &mut Workspace, cx: &mut Context<Workspace>) {
     let Some(a) = open_one() else { return };
     let id = new_id();
     change(|all| { all.duplicate(&a.id, &id, &crate::localized_format!("{} 副本", "{} Copy", a.name)); });
+    if let Err(e) = files::copy(&dir(), &a.id, &id) { log::warn!("Could not copy the assistant's files: {e}"); }
+    FILES.with(|f| f.borrow_mut().clear());
     super::super::shot::capture_page();
     show(w, id, cx);
 }
@@ -252,6 +269,23 @@ fn use_draft(w: &mut Workspace, cx: &mut Context<Workspace>) {
 // ---- 一个助手
 
 /// 一段长字（设定、开场白）：小标题和预览，点开在系统文字页里改。
+/// 一份运行时文件：点开在系统的编辑页里改，存进全局库。`owner` 是助手标识（`USER.md` 不用）。
+fn file_text(id: &'static str, title: &'static str, owner: &str, name: &'static str, cx: &mut Context<Workspace>) -> Div {
+    let (owner, value) = (owner.to_owned(), file(owner, name));
+    div().w_full().flex().flex_col().child(super::roles::header(title))
+        .child(text_block(id, &value, false, false, true).on_click(cx.listener(move |w, _, window, cx| {
+            window.blur(cx);
+            haptic();
+            let owner = owner.clone();
+            if !sheet::edit(title, &value, false, move |text| { let owner = owner.clone(); menu::dispatch(move |w, _, cx| {
+                if let Err(e) = save_file(&owner, name, text) { toast(w, &crate::localized_format!("无法保存：{}", "Could not save: {}", e), cx); }
+                cx.notify();
+            }) }) {
+                toast(w, tr("无法打开编辑", "Could not open the editor"), cx);
+            }
+        })))
+}
+
 fn long_text(id: &'static str, title: &'static str, value: String, save: fn(&mut Assistant, String), cx: &mut Context<Workspace>) -> Div {
     div().w_full().flex().flex_col().child(super::roles::header(title))
         .child(text_block(id, &value, false, false, true).on_click(cx.listener(move |w, _, window, cx| {
@@ -357,7 +391,8 @@ pub fn detail(cx: &mut Context<Workspace>) -> AnyElement {
     div().w_full().pt(px(12.)).pb(px(24.)).flex().flex_col().gap(px(32.))
         .child(hero)
         .child(general::card(basics))
-        .child(long_text("marginai-description", tr("设定", "Persona"), a.description.clone(), |a, t| a.description = t, cx))
+        .child(file_text("marginai-soul-md", tr("设定", "Persona"), &a.id, files::SOUL, cx))
+        .child(file_text("marginai-identity-md", tr("身份", "Identity"), &a.id, files::IDENTITY, cx))
         .child(long_text("marginai-greeting", tr("开场白", "Greeting"), a.greeting.clone(), |a, t| a.greeting = t, cx))
         .child(general::card(core))
         .child(general::card(looks))
@@ -386,6 +421,7 @@ pub fn menu_action(action: &str, w: &mut Workspace, cx: &mut Context<Workspace>)
                 let id = editing();
                 let photo = open_one().and_then(|a| a.avatar);
                 change(|a| { a.remove(&id); });
+                if let Err(e) = files::remove(&dir(), &id) { log::warn!("Could not remove the assistant's files: {e}"); }
                 discard(photo);
                 super::super::settings_back(w, cx);
             }

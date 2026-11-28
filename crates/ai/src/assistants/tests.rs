@@ -63,7 +63,8 @@ fn migrate_cards() {
     s.preset = "p1".into();
     s.save(&t).unwrap();
     let mut a = Assistants::load(&t);
-    a.list.push(Assistant { description: "挑错".into(), ..Assistant::new("old", "编辑", Core::agent()) });
+    a.list.push(Assistant::new("old", "编辑", Core::agent()));
+    crate::files::write(&t, "old", crate::files::SOUL, "挑错").unwrap();
     a.save(&t).unwrap();
 
     assert_eq!(migrate(&t).unwrap(), 1);
@@ -72,14 +73,16 @@ fn migrate_cards() {
     let x = a.get("marginai-m2").unwrap();
     assert_eq!((x.name.as_str(), x.core.kind(), x.core.preset()), ("撞名", Kind::Tavern, "p1"));
     assert_eq!(Settings::load(&t).assistant, "old");
+    assert!(crate::files::read(&t, "marginai-m2", crate::files::SOUL).is_empty());
 
     assert_eq!(migrate(&t).unwrap(), 0);
     let mut s = Settings::load(&t);
-    s.chars.push(Card { id: "late".into(), name: "后来的".into(), description: "".into() });
+    s.chars.push(Card { id: "late".into(), name: "后来的".into(), description: "爱讲故事".into() });
     s.assistant = "marginai-m2".into();
     s.save(&t).unwrap();
     assert_eq!(migrate(&t).unwrap(), 1);
     assert!(Assistants::load(&t).get("late").is_some());
+    assert_eq!(crate::files::read(&t, "late", crate::files::SOUL), "爱讲故事");
     // 已经选过的不改。
     assert_eq!(Settings::load(&t).assistant, "marginai-m2");
     std::fs::remove_dir_all(&t).unwrap();
@@ -102,10 +105,10 @@ fn old_builtin_defaults_upgrade() {
     let old = format!(r#"{{"assistants":[{{"id":"marginai","name":"MarginAI","description":"{OLD_DESCRIPTION}","greeting":"你好"}},{{"id":"x","name":"MarginAI","description":"{OLD_DESCRIPTION}"}}]}}"#);
     std::fs::write(t.join(FILE), old).unwrap();
     let a = Assistants::load(&t);
-    assert_eq!((a.list[0].name.as_str(), a.list[0].description.as_str(), a.list[0].greeting.as_str()), ("Margin", "", "你好"));
-    assert_eq!((a.list[1].name.as_str(), a.list[1].description.as_str()), ("MarginAI", OLD_DESCRIPTION));
+    assert_eq!((a.list[0].name.as_str(), a.list[0].legacy.as_str(), a.list[0].greeting.as_str()), ("Margin", "", "你好"));
+    assert_eq!((a.list[1].name.as_str(), a.list[1].legacy.as_str()), ("MarginAI", OLD_DESCRIPTION));
     std::fs::write(t.join(FILE), format!(r#"{{"assistants":[{{"id":"marginai","name":"小书童","description":"{OLD_DESCRIPTION}x"}}]}}"#)).unwrap();
     let a = Assistants::load(&t);
-    assert_eq!((a.list[0].name.as_str(), a.list[0].description.as_str()), ("小书童", format!("{OLD_DESCRIPTION}x").as_str()));
+    assert_eq!((a.list[0].name.as_str(), a.list[0].legacy.as_str()), ("小书童", format!("{OLD_DESCRIPTION}x").as_str()));
     let _ = std::fs::remove_dir_all(&t);
 }

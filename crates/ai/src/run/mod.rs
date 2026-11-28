@@ -107,8 +107,12 @@ pub struct Shelf {
     pub space: String,
     /// 空间的 `SPACE.md`（用户写给助手看的空间说明），没有是空的。
     pub guide: String,
-    /// 用的那个助手：名字和设定。
+    /// 用的那个助手：名字和设定（`SOUL.md`，酒馆核心填进 `{{description}}`）。
     pub assistant: Identity,
+    /// 用的那个助手的标识（运行时文件按它找，`files`）。
+    pub who: String,
+    /// 助手的运行时文件（`USER.md`、`SOUL.md`、`IDENTITY.md`、`MEMORY.md`），run 开始时读的；助手改了跟着换。
+    pub files: crate::files::Files,
     pub docs: Vec<Doc>,
     pub folders: Vec<Folder>,
     /// 最近删除，新删的在前。

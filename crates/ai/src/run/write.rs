@@ -7,6 +7,9 @@
 //!
 //! `SPACE.md` 也能用读和改正文的三样（`insert_blocks`、`update_blocks`、`replace_text`）改：按 Markdown 读成块，改完写回 Markdown。
 //!
+//! 运行时文件（`tools::FILES`：`SPACE.md` 和助手的 `SOUL.md` 这些）按纯文字改：`edit_file` 整份换掉、换字或接在末尾。
+//! 照文件现在的原文改（宿主现读，`Host::file`），所以不用先核对快照；改完快照跟着换（下一轮的系统提示词还是 run 开始时那份）。
+//!
 //! 写的工具在主线程上做：宿主照 `Host` 落到文档库里（开着的那篇走编辑器，一步撤销、界面马上刷新；别的走文档库），
 //! 做完刷新快照（`Host::refresh`），改过、新建的那篇用宿主写好的样子放回 `Shelf::library`，块标识和短号接着对得上；
 //! 结果里用这次 run 的短号读出改过的块，接着改用得上。每样都记进改动日志（`changes`），可以回滚。
@@ -25,7 +28,7 @@ use super::tools::{self, SPACE_MD, arg_bool, arg_str, args, title, title_of};
 use super::{Call, Shelf, clip};
 
 /// 写的工具的名字。
-pub const NAMES: [&str; 10] = ["create_document", "insert_blocks", "update_blocks", "replace_text", "create_folder", "move", "rename", "trash", "restore", "generate_image"];
+pub const NAMES: [&str; 11] = ["create_document", "insert_blocks", "update_blocks", "replace_text", "create_folder", "move", "rename", "trash", "restore", "generate_image", "edit_file"];
 /// `generate_image` 的画幅。
 pub const RATIOS: [&str; 3] = ["1:1", "2:3", "3:2"];
 pub fn is_write(name: &str) -> bool { NAMES.contains(&name) }
@@ -74,6 +77,9 @@ pub trait Host {
     /// `SPACE.md` 现在的原文（没有是空的）。
     fn guide(&mut self) -> String;
     fn save_guide(&mut self, text: &str) -> Result<(), String>;
+    /// 助手 `owner` 的一份运行时文件（`USER.md` 不分助手）现在的原文，没有是空的；`SPACE.md` 不走这里（`guide`）。
+    fn file(&mut self, owner: &str, name: &str) -> String;
+    fn save_file(&mut self, owner: &str, name: &str, text: &str) -> Result<(), String>;
     /// 新建一篇，挂在 `parent`（文件夹或文档）下面；返回标识。
     fn create(&mut self, doc: Document, parent: Option<&str>) -> Result<String, String>;
     fn create_folder(&mut self, name: &str, parent: Option<&str>) -> Result<String, String>;
@@ -130,6 +136,12 @@ pub fn defs() -> Value {
                 "ratio": s("画幅：1:1（默认）、2:3（竖）或 3:2（横）"),
                 "doc": s("插进哪篇文档（标识），不给就画在对话里"),
                 "position": s("before、after（都要给 block）、start 或 end（默认）"), "block": s("插在哪块前后：块号，如 b12") }, "required": ["prompt"] })),
+        f("edit_file", "改一份运行时文件（SPACE.md、SOUL.md、IDENTITY.md 或 USER.md），按纯文字改。content、edits、append 三样给一样：content 整份换成它，edits 换字（old 在文件里只能出现一次，多次时给 all=true 或写长一点），append 接在末尾另起一行。",
+            json!({ "type": "object", "properties": {
+                "file": s("文件名，如 USER.md"),
+                "content": s("整份换成的内容"),
+                "edits": { "type": "array", "items": { "type": "object", "properties": { "old": s("原来的字"), "new": s("换成的字"), "all": json!({ "type": "boolean", "description": "全部换掉" }) }, "required": ["old", "new"] } },
+                "append": s("接在末尾的内容") }, "required": ["file"] })),
     ])
 }
 
@@ -149,6 +161,7 @@ pub fn label(shelf: &Shelf, call: &Call) -> String {
         "trash" => format!("删除{}", many("ids")),
         "restore" => format!("恢复{}", many("ids")),
         "generate_image" => if arg_str(&a, "doc").is_empty() { "画一张图".into() } else { format!("在{}里画一张图", doc()) },
+        "edit_file" => format!("修改 {}", tools::file_arg(&a).unwrap_or("文件")),
         other => other.to_owned(),
     }
 }
@@ -167,6 +180,7 @@ pub fn run(shelf: &mut Shelf, host: &mut dyn Host, log: &mut Changes, call: &Cal
         "trash" => trash(shelf, host, log, &a),
         "restore" => restore(shelf, host, log, &a),
         "generate_image" => generate_image(shelf, host, log, &a),
+        "edit_file" => edit_file(shelf, host, log, &a),
         other => Err(format!("没有叫 {other} 的写工具。")),
     };
     out.unwrap_or_else(|e| format!("错误：{e}"))
@@ -567,4 +581,42 @@ fn restore(shelf: &mut Shelf, host: &mut dyn Host, log: &mut Changes, a: &Value)
     if done > 0 { host.refresh(shelf); }
     if done == 0 { return Err(lines.join("；")); }
     Ok(lines.join("\n"))
+}
+
+/// 改一份运行时文件（见模块说明）。
+fn edit_file(shelf: &mut Shelf, host: &mut dyn Host, log: &mut Changes, a: &Value) -> Out {
+    let f = tools::file_arg(a)?;
+    let space = f == SPACE_MD;
+    let now = if space { host.guide() } else { host.file(&shelf.who, f) };
+    let text = match (a.get("content").and_then(Value::as_str), a.get("edits").and_then(Value::as_array), a.get("append").and_then(Value::as_str)) {
+        (Some(c), None, None) => c.to_owned(),
+        (None, Some(es), None) => {
+            let mut t = now.clone();
+            for e in es {
+                let (old, new) = (e.get("old").and_then(Value::as_str).unwrap_or_default(), e.get("new").and_then(Value::as_str).unwrap_or_default());
+                if old.is_empty() { return Err("edits 里有一处没给 old。".into()); }
+                let all = e.get("all").and_then(Value::as_bool).unwrap_or(false);
+                match t.matches(old).count() {
+                    0 => return Err(format!("{f} 里没有「{}」：先 read_file 看看现在的原文。这次什么都没改。", clip(old, 40))),
+                    n if n > 1 && !all => return Err(format!("「{}」在 {f} 里出现了 {n} 次：写长一点，或者给 all=true 全换。这次什么都没改。", clip(old, 40))),
+                    _ => t = if all { t.replace(old, new) } else { t.replacen(old, new, 1) },
+                }
+            }
+            t
+        }
+        (None, None, Some(x)) => if now.trim().is_empty() { x.to_owned() } else { format!("{}\n{x}", now.trim_end_matches('\n')) },
+        _ => return Err("content、edits、append 要给一样，也只能给一样。".into()),
+    };
+    if text == now { return Ok(format!("{f} 没有变。")); }
+    if space {
+        host.save_guide(&text)?;
+        log.push(Op::Edit { id: SPACE_MD.into(), title: SPACE_MD.into(), before: now, after: print_text(&text) });
+        shelf.guide = text.clone();
+        shelf.library.forget(SPACE_MD);
+    } else {
+        host.save_file(&shelf.who, f, &text)?;
+        log.push(Op::File { owner: shelf.who.clone(), name: f.into(), before: now, after: print_text(&text) });
+        shelf.files.set(f, text.clone());
+    }
+    Ok(format!("已改好 {f}（现在 {} 字）。", text.chars().count()))
 }

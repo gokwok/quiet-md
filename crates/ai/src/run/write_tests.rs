@@ -13,7 +13,7 @@ use super::*;
 
 /// 临时文档库（和设备上的状态一起放在临时文件夹里，用完删掉）。`open`：编辑器里开着的那篇。
 /// `pictures`：假的图像后端记下的每一张（画面、画幅、带不带形象）；`painted`：开始画的（标识、插进的文档）。
-struct Lib { root: PathBuf, store: Store, guide: String, open: Option<(String, Editor)>, pictures: Vec<(String, String, bool)>, painted: Vec<(String, Option<String>)> }
+struct Lib { root: PathBuf, store: Store, guide: String, files: std::collections::HashMap<(String, String), String>, open: Option<(String, Editor)>, pictures: Vec<(String, String, bool)>, painted: Vec<(String, Option<String>)> }
 
 fn local_data() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -27,7 +27,7 @@ impl Lib {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let root = std::env::temp_dir().join(format!("fdl-ai-write-{}-{}-{}", std::process::id(), fdl_core::time::now_ms(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let store = Store::open_at(root.clone()).unwrap();
-        Lib { root, store, guide: String::new(), open: None, pictures: vec![], painted: vec![] }
+        Lib { root, store, guide: String::new(), files: Default::default(), open: None, pictures: vec![], painted: vec![] }
     }
     fn doc(&mut self, title: &str, md: &str, parent: Option<&str>) -> String {
         let id = self.store.create_from(&fdl_core::markdown::parse_file(md, title, None)).unwrap();
@@ -66,6 +66,8 @@ impl Host for Lib {
     }
     fn guide(&mut self) -> String { self.guide.clone() }
     fn save_guide(&mut self, text: &str) -> Result<(), String> { self.guide = text.into(); Ok(()) }
+    fn file(&mut self, owner: &str, name: &str) -> String { self.files.get(&(owner.into(), name.into())).cloned().unwrap_or_default() }
+    fn save_file(&mut self, owner: &str, name: &str, text: &str) -> Result<(), String> { self.files.insert((owner.into(), name.into()), text.into()); Ok(()) }
     fn create(&mut self, doc: Document, parent: Option<&str>) -> Result<String, String> {
         let id = self.store.create_from(&doc).map_err(|e| e.to_string())?;
         if parent.is_some() { self.store.set_parent(&id, parent).map_err(|e| e.to_string())?; }
@@ -137,10 +139,10 @@ fn unique(doc: &Document) {
 fn write_tools_always_offered() {
     let mut lib = Lib::new();
     let shelf = lib.shelf();
-    // 没有只读：读的六样加写的十样，提示里说了能改、危险的几样会先问。
+    // 没有只读：读的七样加写的十一样，提示里说了能改、危险的几样会先问。
     let Act::Ask(body) = agent::Agent::new(4).begin("改一下", &[], &shelf) else { panic!() };
     let names: Vec<&str> = body["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 16);
+    assert_eq!(names.len(), 18);
     assert!(write::NAMES.iter().all(|n| names.contains(n)));
     let sys = body["messages"][0]["content"].as_str().unwrap();
     assert!(sys.contains("You can also change the space") && sys.contains("confirmation card") && !sys.contains("read-only"));
@@ -394,7 +396,7 @@ fn undo_notices_later_hand_edits() {
         let out = w(&mut shelf, &mut lib, &mut log, "insert_blocks", serde_json::json!({ "doc": id, "markdown": "助手加的。" }));
         assert!(!out.starts_with("错误"), "{out}");
     }
-    let mut fresh = Lib { root: lib.root.clone(), store: Store::open_at(lib.root.clone()).unwrap(), guide: String::new(), open: None, pictures: vec![], painted: vec![] };
+    let mut fresh = Lib { root: lib.root.clone(), store: Store::open_at(lib.root.clone()).unwrap(), guide: String::new(), files: Default::default(), open: None, pictures: vec![], painted: vec![] };
     assert!(log.edited(&mut fresh).is_empty());
     std::mem::forget(fresh);
     // 用户又改了周报。
@@ -630,4 +632,36 @@ fn deleting_many_blocks_asks_first() {
     assert_eq!(asks[1]["messages"].as_array().unwrap().last().unwrap()["content"], write::DECLINED);
     assert_eq!(lib.text(&id).len(), 6);
     assert!(log.is_empty());
+}
+
+/// 运行时文件按纯文字改：整份换、换字、接在末尾；照宿主现在的原文改，快照跟着换；记进改动日志，回滚回到最早的原文。
+#[test]
+fn edit_runtime_files() {
+    let mut lib = Lib::new();
+    let mut shelf = lib.shelf();
+    shelf.who = "muse".into();
+    let mut log = Changes::default();
+    let go = |shelf: &mut Shelf, lib: &mut Lib, log: &mut Changes, args: &str| write::run(shelf, lib, log, &Call { id: "c".into(), name: "edit_file".into(), args: args.into() });
+    assert_eq!(go(&mut shelf, &mut lib, &mut log, r#"{"file":"user.md","content":"我叫小周。"}"#), "已改好 USER.md（现在 5 字）。");
+    assert_eq!(lib.file("muse", "USER.md"), "我叫小周。");
+    assert_eq!(shelf.files.user, "我叫小周。");
+    // 用户在别处改了：照现在的原文接着改。
+    lib.save_file("muse", "USER.md", "我叫小周，在杭州。").unwrap();
+    assert!(go(&mut shelf, &mut lib, &mut log, r#"{"file":"USER.md","append":"喜欢短句。"}"#).starts_with("已改好"));
+    assert_eq!(lib.file("muse", "USER.md"), "我叫小周，在杭州。\n喜欢短句。");
+    assert!(go(&mut shelf, &mut lib, &mut log, r#"{"file":"USER.md","edits":[{"old":"杭州","new":"上海"}]}"#).starts_with("已改好"));
+    assert!(go(&mut shelf, &mut lib, &mut log, r#"{"file":"USER.md","edits":[{"old":"北京","new":"上海"}]}"#).contains("没有「北京」"));
+    assert!(go(&mut shelf, &mut lib, &mut log, r#"{"file":"USER.md","content":"a","append":"b"}"#).contains("只能给一样"));
+    assert_eq!(go(&mut shelf, &mut lib, &mut log, r#"{"file":"SOUL.md","append":"温和。"}"#), "已改好 SOUL.md（现在 3 字）。");
+    assert!(go(&mut shelf, &mut lib, &mut log, r#"{"file":"SPACE.md","content":"周报放在工作里。"}"#).starts_with("已改好"));
+    assert_eq!((lib.guide.as_str(), shelf.guide.as_str()), ("周报放在工作里。", "周报放在工作里。"));
+    // 同一份几次合成一条。
+    assert_eq!(log.lines(), ["改了 USER.md", "改了 SOUL.md", "改了 SPACE.md"]);
+    let mut back = Changes::read(&log.to_json());
+    assert_eq!(back, log);
+    assert!(back.edited(&mut lib).is_empty());
+    lib.save_file("muse", "SOUL.md", "温和。爱笑。").unwrap();
+    assert_eq!(back.edited(&mut lib), ["SOUL.md"]);
+    assert!(back.undo(&mut lib).is_empty());
+    assert_eq!((lib.file("muse", "USER.md"), lib.file("muse", "SOUL.md"), lib.guide.as_str()), (String::new(), String::new(), ""));
 }

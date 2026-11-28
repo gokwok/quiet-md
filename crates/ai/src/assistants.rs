@@ -1,11 +1,13 @@
-//! MarginAI 的助手：有名字、头像、设定和开场白，由一个核心驱动（酒馆或 Agent），带模型、形象和声线。
+//! MarginAI 的助手：有名字、头像和开场白，由一个核心驱动（酒馆或 Agent），带模型、形象和声线。
+//! 设定、身份和记忆不在这里，在助手自己的运行时文件里（`files`：`SOUL.md`、`IDENTITY.md`、`MEMORY.md`）；
+//! 旧版存在这里的「设定」（`description`）读进来先留着、原样存回去，等 `files::migrate` 搬进 `SOUL.md`。
 //! 旧版存过的「默认权限」（`permission`）读进来不管，再存时就没了：助手总能改文档，危险的几样先问用户（`run::write::confirm`）。
 //! 存在全局库（`global`）的 `assistants.json`，所有空间共用；读得宽松：坏掉的条目跳过，缺的字段按默认。
-//! 总有一个内置的助手（标识 `marginai`，默认叫 Margin，Agent 核心；旧版存下的默认名字「MarginAI」和默认设定读进来时换成现在的）：能改不能删，排在最前。
+//! 总有一个内置的助手（标识 `marginai`，默认叫 Margin，Agent 核心；旧版存下的默认名字「MarginAI」和默认设定读进来时换成现在的（默认设定直接丢掉））：能改不能删，排在最前。
 //!
 //! 用哪个助手：对话自己选的 > 空间的默认助手（`space.json` 的 `assistant`）> 内置的助手（`resolve`）。
 //! 迁移（`migrate`）：写作设置里的每个助手卡片（`Settings::chars`）变成一个酒馆核心的助手（预设是写作设置选中的那份），
-//! 同名同设定的合成一个；并过的卡片记下标识，不再并第二次（之后从别的空间并进来的卡片下次照样并）。
+//! 设定写进新助手的 `SOUL.md`；同名同设定的合成一个；并过的卡片记下标识，不再并第二次（之后从别的空间并进来的卡片下次照样并）。
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
@@ -60,8 +62,8 @@ pub struct Assistant {
     pub name: String,
     /// 头像：和语音角色同一套标识（自带的 `builtin-NN`，或全局库 `avatars/` 里的照片）。
     pub avatar: Option<String>,
-    /// 设定。
-    pub description: String,
+    /// 旧版的设定，还没搬进 `SOUL.md`（`files::migrate`）。
+    legacy: String,
     /// 开场白，空的是没有。
     pub greeting: String,
     pub core: Core,
@@ -75,7 +77,7 @@ pub struct Assistant {
 
 impl Assistant {
     pub fn new(id: &str, name: &str, core: Core) -> Assistant {
-        Assistant { id: id.into(), name: name.into(), avatar: None, description: String::new(), greeting: String::new(), core, model: None, character: None, voice: None }
+        Assistant { id: id.into(), name: name.into(), avatar: None, legacy: String::new(), greeting: String::new(), core, model: None, character: None, voice: None }
     }
     /// 内置的助手：叫 Margin，设定空着（性格在基础提示词里）。
     pub fn builtin() -> Assistant { Assistant::new(BUILTIN, "Margin", Core::agent()) }
@@ -83,9 +85,13 @@ impl Assistant {
     fn upgrade(&mut self) {
         if !self.is_builtin() { return; }
         if self.name.trim() == OLD_NAME { self.name = "Margin".into(); }
-        if self.description.trim() == OLD_DESCRIPTION { self.description.clear(); }
+        if self.legacy.trim() == OLD_DESCRIPTION { self.legacy.clear(); }
     }
     pub fn is_builtin(&self) -> bool { self.id == BUILTIN }
+    /// 拿走旧版的设定（搬进 `SOUL.md` 时），之后存就没有这个字段了。
+    pub fn take_legacy(&mut self) -> String { std::mem::take(&mut self.legacy) }
+    /// 设定：还没搬的旧版设定，没有就是 `SOUL.md`。
+    pub fn soul(&self, dir: &Path) -> String { if self.legacy.is_empty() { crate::files::read(dir, &self.id, crate::files::SOUL) } else { self.legacy.clone() } }
 
     fn read(v: &Value) -> Option<Assistant> {
         let id = text(v, "id").filter(|s| !s.is_empty())?;
@@ -99,19 +105,21 @@ impl Assistant {
             Some(Model { provider: text(m, "provider").unwrap_or_default(), model, name: text(m, "name").unwrap_or_default() })
         });
         Some(Assistant {
-            name: text(v, "name").unwrap_or_default(), avatar: opt("avatar"), description: text(v, "description").unwrap_or_default(), greeting: text(v, "greeting").unwrap_or_default(),
+            name: text(v, "name").unwrap_or_default(), avatar: opt("avatar"), legacy: text(v, "description").unwrap_or_default(), greeting: text(v, "greeting").unwrap_or_default(),
             core,
             model, character: opt("character"), voice: opt("voice"), id,
         })
     }
 
     fn to_json(&self) -> Value {
-        json!({
-            "id": self.id, "name": self.name, "avatar": self.avatar, "description": self.description, "greeting": self.greeting,
+        let mut v = json!({
+            "id": self.id, "name": self.name, "avatar": self.avatar, "greeting": self.greeting,
             "core": { "kind": self.core.kind, "config": self.core.config },
             "model": self.model.as_ref().map(|m| json!({ "provider": m.provider, "model": m.model, "name": m.name })),
             "character": self.character, "voice": self.voice,
-        })
+        });
+        if !self.legacy.is_empty() { v["description"] = self.legacy.clone().into(); }
+        v
     }
 }
 
@@ -176,11 +184,12 @@ pub fn migrate(dir: &Path) -> io::Result<usize> {
         all.migrated.insert(c.id.clone());
         // 没动过的内置「写作助手」不变成助手：有内置的 MarginAI 了。
         if pristine.contains(c) { continue; }
-        let to = match all.list.iter().find(|a| !a.is_builtin() && a.name == c.name && a.description == c.description) {
+        let to = match all.list.iter().find(|a| !a.is_builtin() && a.name == c.name && a.soul(dir) == c.description) {
             Some(a) => a.id.clone(),
             None => {
                 let id = if all.get(&c.id).is_none() { c.id.clone() } else { (2..).map(|n| format!("{}-m{n}", c.id)).find(|x| all.get(x).is_none()).unwrap_or_default() };
-                all.list.push(Assistant { description: c.description.clone(), ..Assistant::new(&id, &c.name, Core::tavern(&s.preset)) });
+                if !c.description.trim().is_empty() { crate::files::write(dir, &id, crate::files::SOUL, &c.description)?; }
+                all.list.push(Assistant::new(&id, &c.name, Core::tavern(&s.preset)));
                 added += 1;
                 id
             }

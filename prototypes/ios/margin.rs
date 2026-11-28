@@ -293,7 +293,7 @@ fn zone() -> (String, i64) {
 }
 
 /// 素材快照：文档库里每篇的标题、所在、标签、链接和正文（纯文字），文件夹，最近删除，读正文的办法（后台线程上只读地读文件，
-/// 编辑器里开着的那篇用编辑器里的），空间的 `SPACE.md`，助手，附带的资源（文档是 Markdown）。
+/// 编辑器里开着的那篇用编辑器里的），空间的 `SPACE.md`，助手和它的运行时文件，附带的资源（文档是 Markdown）。
 fn shelf(w: &Workspace, resources: &[Resource], a: &Assistant, at: u64, cx: &App) -> Shelf {
     let (docs, dirs, trash) = host::catalog(w);
     let reader = w.store.reader();
@@ -316,8 +316,9 @@ fn shelf(w: &Workspace, resources: &[Resource], a: &Assistant, at: u64, cx: &App
     let space = fdl_core::spaces::current().and_then(|s| s.name.clone()).unwrap_or_default();
     let guide = fdl_ai::space_md::read(&Store::root_dir()).unwrap_or_default();
     let (zone, offset) = zone();
+    let files = fdl_ai::files::Files::load(&super::assist::dir(), &a.id);
     Shelf {
-        space, guide, assistant: Identity { name: a.name.clone(), description: a.description.clone() }, docs, folders: dirs, trash, library,
+        space, guide, assistant: Identity { name: a.name.clone(), description: files.soul.clone() }, who: a.id.clone(), files, docs, folders: dirs, trash, library,
         attached, now: at, zone, offset, ..Default::default()
     }
 }

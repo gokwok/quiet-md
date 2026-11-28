@@ -4,7 +4,8 @@
 //! - `list_folder`：不给文件夹是空间总览（篇数、常用标签、顶层的文件夹和文档），给了列它下面的；
 //! - `search`：跨文档找篇（关键词可省，只按文件夹、标签、时间筛也行），给了 `doc` 在这篇里找块，带前后几块；
 //! - `read_document`：读一篇，正文用 `fdl_core::dialect` 读出、每块带短号，分页；`outline` 只给标题；`SPACE.md` 是空间说明全文（按 Markdown 读成块，也带短号）；
-//! - `list_tasks`：待办和行内提醒；`backlinks`：哪些文档 @ 了这篇；`list_trash`：最近删除。
+//! - `list_tasks`：待办和行内提醒；`backlinks`：哪些文档 @ 了这篇；`list_trash`：最近删除；
+//! - `read_file`：读一份运行时文件（`FILES`：`SPACE.md` 和助手的几份，`crate::files`）的原文，改用写的 `edit_file`。
 //!
 //! 块短号一次 run 里共用一份（`Shelf::refs`），哪个工具报的都一样。结果是给模型看的纯文字，太长就分页或截；
 //! 出错也是一句话，说清楚怎么改。界面上每次调用显示成一步（`label`）。
@@ -21,6 +22,18 @@ pub const ITEMS: usize = 30;
 pub const PAGE: usize = 6000;
 /// 空间说明的特殊标识。
 pub const SPACE_MD: &str = "SPACE.md";
+/// 运行时文件：`read_file`、`edit_file` 认得的（不分大小写）。
+pub const FILES: [&str; 4] = [SPACE_MD, crate::files::SOUL, crate::files::IDENTITY, crate::files::USER];
+/// `read_file` 一次最多读几个字。
+pub const FILE_PAGE: usize = 20_000;
+
+/// 参数里的运行时文件名 → 规范的写法。
+pub(super) fn file_arg(a: &Value) -> Result<&'static str, String> {
+    let f = arg_str(a, "file");
+    FILES.into_iter().find(|n| n.eq_ignore_ascii_case(&f)).ok_or_else(|| format!("没有运行时文件「{f}」：能读写的是 {}。", FILES.join("、")))
+}
+/// 快照里一份运行时文件的原文。
+pub(super) fn file_text<'a>(shelf: &'a Shelf, f: &str) -> &'a str { if f == SPACE_MD { &shelf.guide } else { shelf.files.get(f).unwrap_or_default() } }
 
 /// 工具的定义（OpenAI 的 `tools` 格式）。
 pub fn defs() -> Value {
@@ -61,6 +74,8 @@ pub fn defs() -> Value {
             json!({ "type": "object", "properties": { "id": s("文档标识") }, "required": ["id"] })),
         f("list_trash", "最近删除里有什么（删了 30 天内的）。",
             json!({ "type": "object", "properties": { "limit": n("最多几项，默认 20") } })),
+        f("read_file", "读一份运行时文件的原文：SPACE.md、SOUL.md、IDENTITY.md 或 USER.md。系统提示词里那份可能是旧的或只有开头，要最新、要全文就读它。",
+            json!({ "type": "object", "properties": { "file": s("文件名，如 SOUL.md") }, "required": ["file"] })),
     ])
 }
 
@@ -103,6 +118,7 @@ pub fn label(shelf: &Shelf, call: &Call) -> String {
         "list_tasks" => "查看待办".into(),
         "backlinks" => format!("查看谁链接了《{}》", clip(&title_of(shelf, &arg_str(&a, "id")), 16)),
         "list_trash" => "查看最近删除".into(),
+        "read_file" => format!("读取 {}", file_arg(&a).unwrap_or("文件")),
         other if super::write::is_write(other) => super::write::label(shelf, call),
         other => other.to_owned(),
     }
@@ -118,9 +134,10 @@ pub fn run(shelf: &Shelf, call: &Call) -> String {
         "list_tasks" => list_tasks(shelf, &a),
         "backlinks" => backlinks(shelf, &a),
         "list_trash" => list_trash(shelf, &a),
+        "read_file" => read_file(shelf, &a),
         // 写的由宿主在主线程上做（`write::run`），走到这里是宿主漏了。
         other if super::write::is_write(other) => Err(format!("{other} 这次没能执行。")),
-        other => Err(format!("没有叫 {other} 的工具。能用的是 list_folder、search、read_document、list_tasks、backlinks、list_trash，还有写的 {}。", super::write::NAMES.join("、"))),
+        other => Err(format!("没有叫 {other} 的工具。能用的是 list_folder、search、read_document、list_tasks、backlinks、list_trash、read_file，还有写的 {}。", super::write::NAMES.join("、"))),
     };
     out.unwrap_or_else(|e| format!("错误：{e}"))
 }
@@ -431,4 +448,13 @@ fn list_trash(shelf: &Shelf, a: &Value) -> Out {
         out += &format!("- {}「{}」 id: {} | 删除于 {}\n", if t.folder { "文件夹" } else { "文档" }, title(&t.title), t.id, datetime(t.deleted));
     }
     Ok(out + "（删掉的内容读不了；要用得请用户在「最近删除」里恢复。）")
+}
+
+fn read_file(shelf: &Shelf, a: &Value) -> Result<String, String> {
+    let f = file_arg(a)?;
+    let t = file_text(shelf, f);
+    if t.trim().is_empty() { return Ok(format!("{f} 现在是空的。")); }
+    let n = t.chars().count();
+    let more = if n > FILE_PAGE { format!("\n\n（只读了前 {FILE_PAGE} 字，后面还有。）") } else { String::new() };
+    Ok(format!("{f}（{n} 字）：\n\n{}{more}", clip(t, FILE_PAGE)))
 }

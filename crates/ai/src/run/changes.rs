@@ -1,6 +1,6 @@
 //! 一次 run 里助手改了什么（改动日志），和回滚。记在那一轮回复上（`chat::Item::changes`），随对话记录存，重启后照样能回滚。
 //!
-//! 每样只记回滚要用的：改正文的记第一次改之前的整篇（DocxXML；`SPACE.md` 是原文）和改完的指纹；新建的记标识；
+//! 每样只记回滚要用的：改正文的记第一次改之前的整篇（DocxXML；`SPACE.md` 是原文）和改完的指纹；改运行时文件的记原文和指纹；新建的记标识；
 //! 移动的记移动前在哪（上一层和后一个）；改名的记原来的名字；删除、恢复的记标识。同一篇改几次只记一条（最早的「之前」，最新的指纹）。
 //!
 //! 回滚倒着做：正文整篇回到助手改之前，新建的移到最近删除，移动、改名改回去，删了的恢复，恢复的再删掉。
@@ -23,11 +23,13 @@ pub enum Op {
     Rename { id: String, title: String, was: String },
     Trash { id: String, title: String },
     Restore { id: String, title: String },
+    /// 改了助手 `owner` 的运行时文件 `name`（`SOUL.md` 这些；`SPACE.md` 记成 `Edit`）：`before` 改之前的原文，`after` 改完的指纹。
+    File { owner: String, name: String, before: String, after: u64 },
 }
 
 impl Op {
     pub fn id(&self) -> &str {
-        match self { Op::Edit { id, .. } | Op::Create { id, .. } | Op::Move { id, .. } | Op::Rename { id, .. } | Op::Trash { id, .. } | Op::Restore { id, .. } => id }
+        match self { Op::Edit { id, .. } | Op::Create { id, .. } | Op::Move { id, .. } | Op::Rename { id, .. } | Op::Trash { id, .. } | Op::Restore { id, .. } | Op::File { name: id, .. } => id }
     }
     /// 给人看的一行。
     pub fn line(&self) -> String {
@@ -41,6 +43,7 @@ impl Op {
             Op::Rename { title, was, .. } => format!("把《{}》改名为《{}》", t(was), t(title)),
             Op::Trash { title, .. } => format!("删除了《{}》", t(title)),
             Op::Restore { title, .. } => format!("恢复了《{}》", t(title)),
+            Op::File { name, .. } => format!("改了 {name}"),
         }
     }
 }
@@ -77,6 +80,9 @@ impl Changes {
             Op::Rename { title, .. } if created || self.ops.iter().any(|o| matches!(o, Op::Rename { id: i, .. } if *i == id)) => {
                 for o in &mut self.ops { if let Op::Rename { id: i, title: t, .. } | Op::Create { id: i, title: t, .. } = o && *i == id { *t = title.clone(); } }
             }
+            Op::File { after, name, .. } if self.ops.iter().any(|o| matches!(o, Op::File { name: n, .. } if *n == name)) => {
+                for o in &mut self.ops { if let Op::File { name: n, after: a, .. } = o && *n == name { *a = after; } }
+            }
             // 移过的再移：回滚回到最早的地方，记第一次就够。
             Op::Move { .. } if created || self.ops.iter().any(|o| matches!(o, Op::Move { id: i, .. } if *i == id)) => {}
             op => self.ops.push(op),
@@ -102,6 +108,10 @@ impl Changes {
     pub fn edited(&self, host: &mut dyn Host) -> Vec<String> {
         let mut out = vec![];
         for o in &self.ops {
+            if let Op::File { owner, name, after, .. } = o {
+                if print_text(&host.file(owner, name)) != *after { out.push(name.clone()); }
+                continue;
+            }
             let (id, title, after) = match o { Op::Edit { id, title, after, .. } | Op::Create { id, title, after, folder: false } => (id, title, *after), _ => continue };
             let now = if id == SPACE_MD { Some(print_text(&host.guide())) } else { host.load(id).map(|d| print(&d)) };
             if now.is_some_and(|n| n != after) { out.push(if id == SPACE_MD { SPACE_MD.to_owned() } else { format!("《{}》", if title.trim().is_empty() { "无标题" } else { title.trim() }) }); }
@@ -124,6 +134,7 @@ impl Changes {
                 Op::Move { id, parent, next, .. } => host.move_to(id, parent.as_deref(), next.as_deref()).or_else(|_| host.move_to(id, parent.as_deref(), None)),
                 Op::Rename { id, was, .. } => host.rename(id, was),
                 Op::Trash { id, .. } => host.restore(id),
+                Op::File { owner, name, before, .. } => host.save_file(owner, name, before),
             };
             if let Err(e) = r { problems.push(format!("{}：{e}", o.line())); }
         }
@@ -139,6 +150,7 @@ impl Changes {
             Op::Rename { id, title, was } => json!({ "op": "rename", "id": id, "title": title, "was": was }),
             Op::Trash { id, title } => json!({ "op": "trash", "id": id, "title": title }),
             Op::Restore { id, title } => json!({ "op": "restore", "id": id, "title": title }),
+            Op::File { owner, name, before, after } => json!({ "op": "file", "id": name, "owner": owner, "before": before, "after": after.to_string() }),
         }).collect();
         let mut v = json!({ "ops": ops });
         if self.undone { v["undone"] = json!(true); }
@@ -160,6 +172,7 @@ impl Changes {
                 "rename" => Op::Rename { id, title, was: s(o, "was") },
                 "trash" => Op::Trash { id, title },
                 "restore" => Op::Restore { id, title },
+                "file" => Op::File { owner: s(o, "owner"), name: id, before: s(o, "before"), after: n(o, "after") },
                 _ => return None,
             })
         }).collect());
