@@ -9,8 +9,8 @@
 //! 新对话先显示助手的开场白（有的话），说第一句时它才记进对话。
 //!
 //! 一次 run 由选定的核心驱动（`fdl_ai::run`）：酒馆一次请求，Agent 带文档工具循环（读的、写的都有，没有只读）。
-//! 难撤销的几样（移到最近删除、一次删掉好几块）核心先要用户点头（`Act::Confirm`）：这一轮停在对话里的确认卡上，点「删除」才执行，
-//! 点「取消」或者停下就当不同意，把「用户没同意」交回模型。宿主在这里：素材快照（`Shelf`：
+//! 难撤销的几样（移到最近删除、一次删掉好几块）核心先要用户点头（`Act::Confirm`）：这一轮停在系统的确认框上（页开着时弹，关了收起、再开再弹；
+//! 没有系统框的旧系统上画在对话里），点「删除」才执行，点「取消」或者停下就当不同意，把「用户没同意」交回模型。宿主在这里：素材快照（`Shelf`：
 //! 空间的 `SPACE.md`、助手的名字和设定、附带的资源）在主线程上备好，整个 run 在 `assistant::llm` 的运行时上跑（网络、执行工具、成形），
 //! 每一步经 channel 交回主线程给界面。一次只有一个 run；关掉页面、切到后台照样跑完（`background`）。
 //! 读的工具在运行时上照快照做；写的工具带着快照交回主线程（`Up::Write`），照 `margin_write.rs` 落到编辑器和文档库里，
@@ -51,6 +51,8 @@ const CORE_TAVERN: &str = "margin-core-tavern";
 const CORE_AGENT: &str = "margin-core-agent";
 const UNDO_OK: &str = "margin-undo-ok";
 const UNDO_CANCEL: &str = "margin-undo-cancel";
+const CONFIRM_OK: &str = "margin-confirm-ok";
+const CONFIRM_CANCEL: &str = "margin-confirm-cancel";
 const SLIDE: Duration = Duration::from_millis(320);
 
 /// 正在跑的 run。
@@ -250,6 +252,7 @@ pub fn menu_action(id: &str, w: &mut Workspace, window: &mut Window, cx: &mut Co
             if let Some(i) = PAGE.with(|p| p.borrow().as_ref().and_then(|p| p.asking.as_ref().map(|a| a.0))) { undo(w, i, window, cx); }
         }
         UNDO_CANCEL => { with(&mut |p| p.asking = None); cx.notify(); }
+        CONFIRM_OK | CONFIRM_CANCEL => answer(id == CONFIRM_OK, cx),
         _ if let Some(i) = CHATS.iter().position(|c| *c == id) => {
             let target = PAGE.with(|p| p.borrow().as_ref().and_then(|p| p.recent.get(i).map(|(id, _)| id.clone())));
             if let Some(c) = target.and_then(|id| chat::load(&dir(), &id)) {
@@ -635,7 +638,9 @@ fn content(p: &Page, w: &Workspace, settled: bool, window: &mut Window, cx: &mut
             _ => assistant_item(p, i, item, &a, wide, cx),
         });
     }
-    if let Some(live) = &p.live { list = list.child(live_item(live, wide, cx)); }
+    // 等用户点头：页滑到位后弹系统的确认框；弹不出来（旧系统、上面弹着别的）就在对话里画一张。
+    let native = settled && p.live.as_ref().and_then(|l| l.confirm.as_ref()).is_some_and(|(summary, _)| super::alert::native() && super::alert::ask(summary, "", tr("删除", "Delete"), true, None, (CONFIRM_OK, CONFIRM_CANCEL)));
+    if let Some(live) = &p.live { list = list.child(live_item(live, wide, native, cx)); }
     if p.live.is_some() { window.request_animation_frame(); }
 
     let top: Vec<card::Chip> = p.resources.iter().take(REMOVE.len()).enumerate().map(|(i, r)| {
@@ -765,7 +770,7 @@ fn answer(yes: bool, cx: &mut Context<Workspace>) {
     cx.notify();
 }
 
-/// 对话里的确认卡：要做的那件事，下面「取消」「删除」。
+/// 对话里的确认卡（没有系统确认框时）：要做的那件事，下面「取消」「删除」。
 fn confirm_card(summary: &str, cx: &mut Context<Workspace>) -> AnyElement {
     let button = |id: &'static str, label: &'static str, color: Hsla| div().id(id).h(px(36.)).px(px(18.)).flex().items_center().rounded_full().bg(Theme::bg_body()).active(|d| d.bg(Theme::fill_pressed()))
         .text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(label);
@@ -777,12 +782,13 @@ fn confirm_card(summary: &str, cx: &mut Context<Workspace>) -> AnyElement {
         .into_any_element()
 }
 
-/// 正在跑的那条：步骤、写出来的，还没出字时一行在做什么（淡淡地一明一暗）；等用户点头时是确认卡。
-fn live_item(live: &Live, wide: f32, cx: &mut Context<Workspace>) -> AnyElement {
+/// 正在跑的那条：步骤、写出来的，还没出字时一行在做什么（淡淡地一明一暗）；等用户点头时（`native`：系统框弹着就不画卡片）。
+fn live_item(live: &Live, wide: f32, native: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let mut col = div().w_full().flex().flex_col().gap(px(10.));
     if let Some((summary, _)) = &live.confirm {
         if !live.steps.is_empty() { col = col.child(div().text_size(px(14.)).text_color(Theme::text_caption()).child(crate::localized_format!("已完成 {} 步", "{} steps done", live.steps.len()))); }
-        return col.child(confirm_card(summary, cx)).children(live.images.iter().map(|id| super::imagine::chat_picture(id, wide))).into_any_element();
+        if !native { col = col.child(confirm_card(summary, cx)); }
+        return col.children(live.images.iter().map(|id| super::imagine::chat_picture(id, wide))).into_any_element();
     }
     let pulse = |text: String| div().text_size(px(14.)).text_color(Theme::text_caption())
         .child(text).with_animation("margin-pulse", Animation::new(Duration::from_millis(1400)).repeat(), |d, t| d.opacity(0.45 + 0.55 * (1. - (t * std::f32::consts::TAU).cos()) / 2.));

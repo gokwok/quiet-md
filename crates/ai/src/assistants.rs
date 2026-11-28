@@ -1,7 +1,7 @@
 //! MarginAI 的助手：有名字、头像、设定和开场白，由一个核心驱动（酒馆或 Agent），带模型、形象和声线。
 //! 旧版存过的「默认权限」（`permission`）读进来不管，再存时就没了：助手总能改文档，危险的几样先问用户（`run::write::confirm`）。
 //! 存在全局库（`global`）的 `assistants.json`，所有空间共用；读得宽松：坏掉的条目跳过，缺的字段按默认。
-//! 总有一个内置的助手（标识 `marginai`，默认叫 Margin，Agent 核心）：能改不能删，排在最前。
+//! 总有一个内置的助手（标识 `marginai`，默认叫 Margin，Agent 核心；旧版存下的默认名字「MarginAI」和默认设定读进来时换成现在的）：能改不能删，排在最前。
 //!
 //! 用哪个助手：对话自己选的 > 空间的默认助手（`space.json` 的 `assistant`）> 内置的助手（`resolve`）。
 //! 迁移（`migrate`）：写作设置里的每个助手卡片（`Settings::chars`）变成一个酒馆核心的助手（预设是写作设置选中的那份），
@@ -19,6 +19,9 @@ use crate::tavern::preset::text;
 /// 内置助手的标识。
 pub const BUILTIN: &str = "marginai";
 const FILE: &str = "assistants.json";
+/// 旧版内置助手的名字和设定（读进来时换成现在的默认，`Assistant::upgrade`）。
+const OLD_NAME: &str = "MarginAI";
+const OLD_DESCRIPTION: &str = "你是 MarginAI，住在用户笔记旁边的助手。先读再答，说话简洁；拿不准的地方直说。";
 
 /// 核心的种类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,8 +77,14 @@ impl Assistant {
     pub fn new(id: &str, name: &str, core: Core) -> Assistant {
         Assistant { id: id.into(), name: name.into(), avatar: None, description: String::new(), greeting: String::new(), core, model: None, character: None, voice: None }
     }
-    /// 内置的助手：叫 Margin，设定空着（性格在基础提示词里）。已经存过的照存的读。
+    /// 内置的助手：叫 Margin，设定空着（性格在基础提示词里）。
     pub fn builtin() -> Assistant { Assistant::new(BUILTIN, "Margin", Core::agent()) }
+    /// 旧版内置助手的默认值（名字「MarginAI」和那句设定）换成现在的；用户改过的不动。
+    fn upgrade(&mut self) {
+        if !self.is_builtin() { return; }
+        if self.name.trim() == OLD_NAME { self.name = "Margin".into(); }
+        if self.description.trim() == OLD_DESCRIPTION { self.description.clear(); }
+    }
     pub fn is_builtin(&self) -> bool { self.id == BUILTIN }
 
     fn read(v: &Value) -> Option<Assistant> {
@@ -118,6 +127,7 @@ impl Assistants {
         let mut list: Vec<Assistant> = v.get("assistants").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Assistant::read).collect());
         let mut seen = BTreeSet::new();
         list.retain(|a| seen.insert(a.id.clone()));
+        list.iter_mut().for_each(Assistant::upgrade);
         match list.iter().position(Assistant::is_builtin) { Some(0) => {} Some(i) => { let b = list.remove(i); list.insert(0, b); } None => list.insert(0, Assistant::builtin()) }
         let migrated = v.get("migrated").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
         Assistants { list, migrated }

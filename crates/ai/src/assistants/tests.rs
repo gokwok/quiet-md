@@ -94,3 +94,18 @@ fn skip_while_downloading() {
     assert!(!t.join(FILE).exists());
     std::fs::remove_dir_all(&t).unwrap();
 }
+
+/// 旧版存下的内置助手：默认的名字和设定换成现在的（叫 Margin、设定空着），用户改过的、别的助手不动。
+#[test]
+fn old_builtin_defaults_upgrade() {
+    let t = temp("upgrade");
+    let old = format!(r#"{{"assistants":[{{"id":"marginai","name":"MarginAI","description":"{OLD_DESCRIPTION}","greeting":"你好"}},{{"id":"x","name":"MarginAI","description":"{OLD_DESCRIPTION}"}}]}}"#);
+    std::fs::write(t.join(FILE), old).unwrap();
+    let a = Assistants::load(&t);
+    assert_eq!((a.list[0].name.as_str(), a.list[0].description.as_str(), a.list[0].greeting.as_str()), ("Margin", "", "你好"));
+    assert_eq!((a.list[1].name.as_str(), a.list[1].description.as_str()), ("MarginAI", OLD_DESCRIPTION));
+    std::fs::write(t.join(FILE), format!(r#"{{"assistants":[{{"id":"marginai","name":"小书童","description":"{OLD_DESCRIPTION}x"}}]}}"#)).unwrap();
+    let a = Assistants::load(&t);
+    assert_eq!((a.list[0].name.as_str(), a.list[0].description.as_str()), ("小书童", format!("{OLD_DESCRIPTION}x").as_str()));
+    let _ = std::fs::remove_dir_all(&t);
+}
