@@ -105,6 +105,16 @@ fn download_label(e: &Entry) -> Option<Div> {
     crate::space_sync::download_label(&e.download).map(|label| div().flex_none().text_size(px(12.)).text_color(Theme::text_caption()).child(label))
 }
 
+/// 「未分类」那一行（照 Craft）：托盘图标，右边篇数（没有时不显示）和箭头，点了进「未分类」页。
+/// 它不是文档库里的条目（`ios::unsorted_entries`），所以不挂长按菜单：删不掉，也改不了名。首页和「文件夹」页各一行，`key` 分开。
+pub fn unsorted_row(w: &Workspace, key: &str, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let n = super::unsorted_entries(w).len();
+    // 箭头和文件夹行的展开箭头摆在同一处（同宽的格子），一列对齐。
+    row(SharedString::from(format!("{key}-unsorted")), crate::ui::icon("unsorted", 20., Theme::icon()), tr("未分类", "Unsorted").to_string(), (n > 0).then_some(n), false)
+        .child(div().flex_none().h_full().w(px(36.)).mr(px(-12.)).flex().items_center().justify_center().child(crate::ui::icon("chevron-right", 14., Theme::text_caption())))
+        .on_click(cx.listener(|_, _, _, cx| { super::set_home_page(super::HomePage::Unsorted); cx.notify(); }))
+}
+
 /// 文件夹那一行，展开着就接着它里面的东西（文件夹也能再展开），`depth` 是缩进的层数。
 fn folder_rows(w: &Workspace, e: &Entry, depth: usize, out: &mut Vec<(AnyElement, usize)>, cx: &mut Context<Workspace>) {
     let open_id = e.id.clone();
@@ -178,7 +188,11 @@ pub fn render(w: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
                 let head = section_head("hub-folders", tr("文件夹", "Folders"), Some(Box::new(|_, cx| { super::set_home_page(super::HomePage::Folders); cx.notify(); })), Some(("hub-folders-more", super::hub_menu_items())), cx);
                 // 文件夹的箭头可以点：就地展开、收起（照 Craft，IMG_9121）；点行的其余地方照旧进文件夹。
                 let mut rows: Vec<(AnyElement, usize)> = vec![];
-                if !super::folders_folded() { for e in &folders { folder_rows(w, e, 0, &mut rows, cx); } }
+                // 「未分类」总在最前，不随排序动（照 Craft）。
+                if !super::folders_folded() {
+                    rows.push((unsorted_row(w, "hub", cx).into_any_element(), 0));
+                    for e in &folders { folder_rows(w, e, 0, &mut rows, cx); }
+                }
                 sections.push(head.into_any_element());
                 if !rows.is_empty() { sections.push(indented_group(rows).into_any_element()); }
             }
