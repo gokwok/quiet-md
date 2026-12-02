@@ -38,6 +38,7 @@ pub mod crop;
 pub mod coveredit;
 pub mod customise;
 pub mod starpick;
+pub mod movepick;
 pub mod tags;
 pub mod tilt;
 mod astra;

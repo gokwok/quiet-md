@@ -52,6 +52,7 @@ iOS 自己的代码在本目录，补丁里只留挂接点：
 | `assistant_writing.rs`、`assistant_sheet.rs` | 设置 › MarginAI › 写作：酒馆预设、条目、正则与人设管理（存于全局库 `MarginAI/`），以及系统 `UITextView` 长文本编辑页、运行时文件页（排好版的 Markdown；右上笔形钮就地切成等宽原文编辑，打勾保存回到排版；搜索、拷贝、分享）和确认框 |
 | `general.rs`、`lock.rs`、`about.rs` | 设置 › 常规子页（外观、语言、安全）、面容 ID / 设备密码锁屏遮罩（`LocalAuthentication`），以及「关于 Margin」与开源许可页（`licences.txt`，由 `licences.sh` 生成） |
 | `format.rs`、`starpick.rs`、`pick.rs`、`tilt.rs` | 键盘上方「格式」原生玻璃面板、首页「收藏文档」半屏面板、浏览页横滑选卡片，以及空间头像倾斜缓存图 |
+| `movepick.rs` | 手机上的「移动到」：照 Craft 浮在上半屏的玻璃卡片，顶上一行搜索框（键盘直接弹起，拼音输入的空格不算），下面第一行「未分类」、再下面按层缩进的文件夹，现在所在处打勾，点一行就移过去，点暗处或 × 关掉；桌面 `open_move` 在窄屏时转到这里 |
 | `touch.rs` | 什么时候出编辑菜单、里面有哪几项；块右侧的拖动标记和长按提起整块；块选中时的动作栏和选择圆圈；表格的单元格选择（作为 `editor` 的子模块编译） |
 | `port.patch` | 上游 GPUI 的 API 差异，加上各处的手机版式分支 |
 

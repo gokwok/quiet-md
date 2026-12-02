@@ -7826,7 +7826,16 @@
              .collect();
          ed.update(cx, |e, cx| e.set_sub_pages(pages, cx));
          self.sync_links(cx);
-@@ -177,16 +177,15 @@
+@@ -166,6 +166,8 @@
+ 
+     pub(crate) fn open_move(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+         self.row_menu = None;
++        // 手机：系统的半屏面板（`ios::movepick`），不用这个居中的对话框。
++        if crate::ios::is_compact() { crate::ios::movepick::open(self, ids); cx.notify(); return; }
+         let search = cx.new(|cx| {
+             let mut f = TextField::new("搜索目标位置", cx);
+             f.placeholder_color = Theme::text_placeholder();
+@@ -177,16 +179,15 @@
              }
              cx.notify();
          })];
@@ -7846,7 +7855,7 @@
          cx.notify();
      }
  
-@@ -247,13 +246,15 @@
+@@ -247,13 +248,15 @@
              .child(div().flex_1().min_w_0().ml(px(6.)).flex().child(dlg.search.clone()));
          // The location column reads like a sidebar: a grey surface and
          // a quiet pill for the selected location.
@@ -7864,7 +7873,7 @@
              .child(search)
              .child(
                  div()
-@@ -284,11 +285,11 @@
+@@ -284,11 +287,11 @@
          };
          let title = |t: String| div().ml(px(9.)).flex_1().min_w_0().text_size(px(13.)).line_height(px(20.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(t));
          let page_icon = |e: &Entry| match &e.icon {
@@ -7879,7 +7888,7 @@
          if q.is_empty() {
              list = list.child(
                  row("move-root".into(), dlg.target == Some(None))
-@@ -385,13 +386,14 @@
+@@ -385,13 +388,14 @@
              .child(
                  div().px(px(24.)).mt(px(16.)).mb(px(24.)).child(
                      div()
@@ -7896,7 +7905,7 @@
                          .child(list),
                  ),
              )
-@@ -418,6 +420,8 @@
+@@ -418,6 +422,8 @@
                      .id("move-mask")
                      .absolute()
                      .inset_0()
