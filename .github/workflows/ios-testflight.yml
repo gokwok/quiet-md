@@ -1,0 +1,75 @@
+name: iOS TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: New positive build number for this app version
+        required: true
+        type: string
+      upload:
+        description: Upload to internal TestFlight after verifying distribution signing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quiet-md-ios-testflight
+  cancel-in-progress: false
+
+jobs:
+  distribution:
+    if: github.ref == 'refs/heads/dev/ios' || github.ref == 'refs/heads/codex/ios-cloud-build'
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: testflight
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      TEAM_ID: B66GHCCV6S
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check release inputs
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "Use a positive integer build number."; exit 2; }
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          rustup show
+
+      - name: Install archive tools
+        env:
+          UPLOAD_TO_TESTFLIGHT: ${{ inputs.upload }}
+        run: |
+          brew install xcodegen librsvg
+          if [[ "$UPLOAD_TO_TESTFLIGHT" = true ]]; then brew install age; fi
+          python3 -m venv "$RUNNER_TEMP/quiet-ios-venv"
+          "$RUNNER_TEMP/quiet-ios-venv/bin/python3" -m pip install Pillow
+          echo "$RUNNER_TEMP/quiet-ios-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Verify distribution signing and optionally upload
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          UPLOAD_TO_TESTFLIGHT: ${{ inputs.upload }}
+          IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          IOS_APP_STORE_PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          IOS_ARCHIVE_AGE_RECIPIENT: ${{ vars.IOS_ARCHIVE_AGE_RECIPIENT }}
+        run: bash prototypes/ios/testflight/ci-release.sh
+
+      - name: Retain encrypted archive and dSYM
+        if: ${{ !cancelled() && inputs.upload == true }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: quiet-md-ios-archive-${{ inputs.build_number }}
+          path: ${{ runner.temp }}/Quiet-${{ inputs.build_number }}.xcarchive.tar.age
+          if-no-files-found: error

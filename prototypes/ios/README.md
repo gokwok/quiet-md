@@ -214,6 +214,21 @@ python3 prototypes/ios/sign-device.py /path/to/profile.mobileprovision --app "/p
 3. 等 Apple 完成处理。`Info.plist` 声明了 `ITSAppUsesNonExemptEncryption` 为否（只用系统 TLS 走 HTTPS），正常不会停在 **Missing Compliance**；以后加了别的加密实现，要改这个声明并按实际回答问卷。确认目标构建状态为 **Testing**，已关联「个人设备测试」，且目标账号显示 **Invited** 或已接受邀请。遇到登录或双重验证时，由账号持有人在 Apple 页面完成。
 4. 首次在 iPhone 安装 TestFlight，从 Apple 邀请邮件进入并点「接受」和「安装」。以后从 TestFlight 更新，也可以开启自动更新。每个构建可测试 90 天。
 
+### 在 GitHub Actions 中验证签名和上传
+
+在仓库 **Settings → Environments** 建立 `testflight` 环境，只允许受信任的发布分支。配置以下 Environment secrets：
+
+| Secret | 内容 |
+| --- | --- |
+| `IOS_DISTRIBUTION_P12_BASE64` | Apple Distribution 证书及私钥的 `.p12` 文件，Base64 编码 |
+| `IOS_DISTRIBUTION_P12_PASSWORD` | 导出 `.p12` 时设定的密码 |
+| `IOS_APP_STORE_PROFILE_BASE64` | 对应 Bundle ID、分发证书及 Production iCloud 权限的 App Store 描述文件，Base64 编码 |
+| `ASC_PRIVATE_KEY` | 仅上传需要，App Store Connect 团队 API key 的完整 `.p8` 内容 |
+
+上传时配置 Environment variables `ASC_KEY_ID`、`ASC_ISSUER_ID` 和 `IOS_ARCHIVE_AGE_RECIPIENT`。后者是 `age-keygen` 生成的 `age1…` 公钥，配套私钥由发布者自己保管。Apple 私钥只填写在 GitHub 的 secrets 页面。签名证书、私钥和描述文件都不要提交到仓库。
+
+GitHub 要求手动触发的 workflow 在默认分支上注册。准备好后，从 Actions 的 **iOS TestFlight** 选择 `dev/ios` 并填写构建号。首次运行保持 `upload` 关闭，检查签名导出通过。需要分发时，再用尚未上传的构建号显式勾选 `upload`，并在 App Store Connect 核对处理结果及内部组。上传运行在 Actions 中保存加密的 `.xcarchive`（含 dSYM）。下载后用自己的私钥执行 `age -d -i <identity> <archive>.tar.age | tar -xf -`。
+
 ## 验证
 
 安装 XcodeGen 后，在上面的专用 iPhone 18 Pro 模拟器运行以下命令。测试按该型号的屏幕坐标操作，要求软件键盘可见。

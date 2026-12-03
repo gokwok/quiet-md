@@ -1,0 +1,72 @@
+name: iOS simulator build
+
+on:
+  push:
+    branches: [dev/ios, codex/ios-cloud-build]
+  pull_request:
+    branches: [dev/ios]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check build tools
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          rustup show
+          rustc --version
+
+      - name: Build and package simulator app
+        run: |
+          RELEASE=1 prototypes/ios/run-simulator.sh
+          app="target/ios/Quiet.md Prototype.app"
+          codesign --verify --strict "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/quiet-md-ios-simulator.zip"
+
+      - name: Upload simulator app
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: quiet-md-ios-simulator
+          path: ${{ runner.temp }}/quiet-md-ios-simulator.zip
+          if-no-files-found: error
+
+      - name: Install and launch in an iPhone simulator
+        run: |
+          device=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          phones = [
+              device["udid"]
+              for runtime, devices in runtimes.items()
+              if runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-26-")
+              for device in devices
+              if device["name"].startswith("iPhone")
+          ]
+          if not phones:
+              sys.exit("No available iOS 26 iPhone simulator")
+          print(phones[0])
+          ')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "target/ios/Quiet.md Prototype.app"
+          bundle=com.s1dashu.quietmd.prototype
+          xcrun simctl launch "$device" "$bundle"
+          sleep 5
+          xcrun simctl spawn "$device" launchctl list | awk -v bundle="$bundle" '
+            $1 ~ /^[0-9]+$/ && index($3, "UIKitApplication:" bundle "[") == 1 { running = 1 }
+            END { if (!running) print "Quiet.md did not stay running" > "/dev/stderr"; exit !running }
+          '
