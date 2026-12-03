@@ -1,0 +1,147 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+
+/* Begin PBXBuildFile section */
+        100000000000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000003 /* Assets.xcassets */; };
+        100000000000000000000002 /* quiet_md_ios in Copy Executable */ = {isa = PBXBuildFile; fileRef = 100000000000000000000004 /* quiet_md_ios */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+        100000000000000000000006 /* Copy Executable */ = {
+            isa = PBXCopyFilesBuildPhase;
+            buildActionMask = 2147483647;
+            dstPath = "";
+            dstSubfolderSpec = 6;
+            files = (100000000000000000000002 /* quiet_md_ios in Copy Executable */,);
+            name = "Copy Executable";
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+        100000000000000000000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = "../../../target/ios/xcode-cloud/Assets.xcassets"; sourceTree = SOURCE_ROOT; };
+        100000000000000000000004 /* quiet_md_ios */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; name = quiet_md_ios; path = "../../../target/ios/xcode-cloud/quiet_md_ios"; sourceTree = SOURCE_ROOT; };
+        100000000000000000000005 /* Quiet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Quiet.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+        100000000000000000000008 = {
+            isa = PBXGroup;
+            children = (
+                100000000000000000000003 /* Assets.xcassets */,
+                100000000000000000000004 /* quiet_md_ios */,
+                100000000000000000000009 /* Products */,
+            );
+            sourceTree = "<group>";
+        };
+        100000000000000000000009 /* Products */ = {
+            isa = PBXGroup;
+            children = (100000000000000000000005 /* Quiet.app */,);
+            name = Products;
+            sourceTree = "<group>";
+        };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+        10000000000000000000000A /* Quiet */ = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 10000000000000000000000C /* Quiet target configurations */;
+            buildPhases = (
+                100000000000000000000006 /* Copy Executable */,
+                100000000000000000000007 /* Resources */,
+            );
+            buildRules = ();
+            dependencies = ();
+            name = Quiet;
+            productName = Quiet;
+            productReference = 100000000000000000000005 /* Quiet.app */;
+            productType = "com.apple.product-type.application";
+        };
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+        10000000000000000000000B /* Project object */ = {
+            isa = PBXProject;
+            attributes = {
+                TargetAttributes = {
+                    10000000000000000000000A = {
+                        ProvisioningStyle = Automatic;
+                        SystemCapabilities = {
+                            com.apple.iCloud = {enabled = 1;};
+                        };
+                    };
+                };
+            };
+            buildConfigurationList = 10000000000000000000000D /* Project configurations */;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            hasScannedForEncodings = 0;
+            knownRegions = (en, Base,);
+            mainGroup = 100000000000000000000008;
+            productRefGroup = 100000000000000000000009 /* Products */;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (10000000000000000000000A /* Quiet */,);
+        };
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+        100000000000000000000007 /* Resources */ = {
+            isa = PBXResourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (100000000000000000000001 /* Assets.xcassets in Resources */,);
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+        10000000000000000000000E /* Target Release */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = (mo, molv, dian, qie, zhe, wu, xuan,);
+                ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+                CODE_SIGN_ENTITLEMENTS = ../QuietMd.entitlements;
+                CODE_SIGN_STYLE = Automatic;
+                DEBUG_INFORMATION_FORMAT = dwarf;
+                DEVELOPMENT_TEAM = B66GHCCV6S;
+                EXECUTABLE_NAME = quiet_md_ios;
+                GENERATE_INFOPLIST_FILE = NO;
+                INFOPLIST_FILE = ../../../target/ios/xcode-cloud/Info.plist;
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                PRODUCT_BUNDLE_IDENTIFIER = com.s1dashu.quietmd.prototype;
+                PRODUCT_NAME = Quiet;
+                SDKROOT = iphoneos;
+                SKIP_INSTALL = NO;
+                SUPPORTED_PLATFORMS = iphoneos;
+                TARGETED_DEVICE_FAMILY = 1;
+            };
+            name = Release;
+        };
+        10000000000000000000000F /* Project Release */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {};
+            name = Release;
+        };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+        10000000000000000000000C /* Quiet target configurations */ = {
+            isa = XCConfigurationList;
+            buildConfigurations = (10000000000000000000000E /* Target Release */,);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        10000000000000000000000D /* Project configurations */ = {
+            isa = XCConfigurationList;
+            buildConfigurations = (10000000000000000000000F /* Project Release */,);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+/* End XCConfigurationList section */
+    };
+    rootObject = 10000000000000000000000B /* Project object */;
+}
