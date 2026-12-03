@@ -233,9 +233,9 @@ GitHub 要求手动触发的 workflow 在默认分支上注册。准备好后，
 
 在 `dev/ios` 打开 [Quiet.xcodeproj](testflight/Quiet.xcodeproj)，用共享的 `Quiet` scheme 创建 Xcode Cloud workflow。选现有的「留白 Quiet.md」和对应的 Apple Developer 团队，并授权 Xcode Cloud 读取 `gokwok/quiet-md`。选择 Apple Silicon、macOS 26 或更新版本及配套的正式版 Xcode。首次使用手动触发条件和 **Archive** 动作，先不添加 TestFlight 分发动作。
 
-归档前，`ci_pre_xcodebuild.sh` 用仓库锁定的 Rust 工具链构建真机二进制和图标，使用 Xcode Cloud 分配的构建号。Xcode 自动管理签名。归档后，`ci_post_xcodebuild.sh` 验证签名、加入 Rust dSYM 并核对 UUID 和调试行表。GitHub Actions 的分发证书和 API 私钥无需复制到 Xcode Cloud。
+归档前，`ci_pre_xcodebuild.sh` 用仓库锁定的 Rust 工具链构建真机二进制和图标，使用 Xcode Cloud 分配的构建号。Xcode 自动管理签名。共享 scheme 的 Archive 后置动作在 Xcode 收尾时加入 Rust dSYM。`ci_post_xcodebuild.sh` 再检查归档签名、UUID 和调试行表，并记录结果。GitHub Actions 的分发证书和 API 私钥无需复制到 Xcode Cloud。
 
-首次归档成功后，下载归档保留符号。实际分发前，在 App Store Connect 核对本版本最新构建号，并将 Xcode Cloud 的下一个构建号设为更大的值。然后添加 **TestFlight Internal Testing** 分发动作，选择「个人设备测试」。检查 Apple 处理结果，并在 iPhone 上安装验证。
+首次归档成功后，下载 `.xcarchive`，用 `sh prototypes/ios/testflight/verify-symbols.sh <archive>` 再核对 dSYM。实际分发前，在 App Store Connect 核对本版本最新构建号，并将 Xcode Cloud 的下一个构建号设为更大的值。然后添加 **TestFlight Internal Testing** 分发动作，选择「个人设备测试」。检查 Apple 处理结果，并在 iPhone 上安装验证。
 
 ## 验证
 

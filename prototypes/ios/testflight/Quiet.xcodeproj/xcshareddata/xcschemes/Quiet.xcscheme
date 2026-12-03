@@ -9,5 +9,15 @@
       </BuildActionEntries>
    </BuildAction>
    <ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES">
+      <PostActions>
+         <ExecutionAction ActionType="Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent title="Attach and verify Rust dSYM" scriptText="set -eu&#10;: &quot;${ARCHIVE_PATH:?Xcode did not provide ARCHIVE_PATH}&quot;&#10;sh &quot;$SRCROOT/finalize-archive.sh&quot; &quot;$ARCHIVE_PATH&quot;&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="10000000000000000000000A" BuildableName="Quiet.app" BlueprintName="Quiet" ReferencedContainer="container:Quiet.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PostActions>
    </ArchiveAction>
 </Scheme>
