@@ -1,5 +1,5 @@
 #!/bin/sh
-# 用开发身份在本地归档，交由 Xcode 在上传时使用分发身份重新签名。
+# 本地默认使用开发身份，CI 可以直接用分发身份归档。
 set -eu
 : "${TEAM_ID:?Set TEAM_ID to your Apple Developer team ID}"
 : "${BUILD_NUMBER:?Set BUILD_NUMBER to a new positive integer}"
@@ -36,7 +36,9 @@ cp "$binary" "$work/quiet_md_ios"
 cd "$work"
 xcodegen generate
 set -- DEVELOPMENT_TEAM="$TEAM_ID"
-if [ -n "${DEVELOPMENT_PROFILE:-}" ]; then
+if [ -n "${DISTRIBUTION_PROFILE:-}" ]; then
+    set -- "$@" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" PROVISIONING_PROFILE_SPECIFIER="$DISTRIBUTION_PROFILE"
+elif [ -n "${DEVELOPMENT_PROFILE:-}" ]; then
     set -- "$@" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Development" PROVISIONING_PROFILE_SPECIFIER="$DEVELOPMENT_PROFILE"
 fi
 xcodebuild -project Quiet.xcodeproj -scheme Quiet -configuration Release -destination 'generic/platform=iOS' \
