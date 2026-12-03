@@ -225,9 +225,9 @@ python3 prototypes/ios/sign-device.py /path/to/profile.mobileprovision --app "/p
 | `IOS_APP_STORE_PROFILE_BASE64` | 对应 Bundle ID、分发证书及 Production iCloud 权限的 App Store 描述文件，Base64 编码 |
 | `ASC_PRIVATE_KEY` | 仅上传需要，App Store Connect 团队 API key 的完整 `.p8` 内容 |
 
-仅在开放上传时配置 Environment variables `ASC_KEY_ID` 和 `ASC_ISSUER_ID`。私钥只填写在 GitHub 的 secrets 页面。签名证书、私钥和描述文件都不要提交到仓库。
+上传时配置 Environment variables `ASC_KEY_ID`、`ASC_ISSUER_ID` 和 `IOS_ARCHIVE_AGE_RECIPIENT`。后者是 `age-keygen` 生成的 `age1…` 公钥，配套私钥由发布者自己保管。Apple 私钥只填写在 GitHub 的 secrets 页面。签名证书、私钥和描述文件都不要提交到仓库。
 
-GitHub 要求手动触发的 workflow 在默认分支上注册。准备好后，从 Actions 的 **iOS TestFlight** 选择 `dev/ios` 并填写构建号。首次运行保持 `upload` 关闭，检查签名导出通过。需要分发时，再用尚未上传的构建号显式勾选 `upload`，并在 App Store Connect 核对处理结果及内部组。默认不在公开仓库的 Actions 产物中保存签名包和 dSYM。需要长期保留符号时，部署前应为归档配置受限的存储。
+GitHub 要求手动触发的 workflow 在默认分支上注册。准备好后，从 Actions 的 **iOS TestFlight** 选择 `dev/ios` 并填写构建号。首次运行保持 `upload` 关闭，检查签名导出通过。需要分发时，再用尚未上传的构建号显式勾选 `upload`，并在 App Store Connect 核对处理结果及内部组。上传运行在 Actions 中保存加密的 `.xcarchive`（含 dSYM）。下载后用自己的私钥执行 `age -d -i <identity> <archive>.tar.age | tar -xf -`。
 
 ## 验证
 

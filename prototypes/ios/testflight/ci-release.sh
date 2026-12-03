@@ -13,6 +13,7 @@ case "$upload" in
         : "${ASC_KEY_ID:?Set the App Store Connect key ID}"
         : "${ASC_ISSUER_ID:?Set the App Store Connect issuer ID}"
         : "${ASC_PRIVATE_KEY:?Set the App Store Connect private key}"
+        : "${IOS_ARCHIVE_AGE_RECIPIENT:?Set an age public recipient for the release archive}"
         ;;
     false) ;;
     *) echo "Invalid UPLOAD_TO_TESTFLIGHT value" >&2; exit 2 ;;
@@ -139,6 +140,10 @@ sh "$here/verify-symbols.sh" "$archive"
 echo "Verified App Store distribution export for $bundle, build $BUILD_NUMBER."
 
 if [[ "$upload" == true ]]; then
+    encrypted_archive="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/Quiet-$BUILD_NUMBER.xcarchive.tar.age"
+    tar -C "$(dirname "$archive")" -cf - "$(basename "$archive")" |
+        age -r "$IOS_ARCHIVE_AGE_RECIPIENT" -o "$work/archive.tar.age"
+    mv "$work/archive.tar.age" "$encrypted_archive"
     plutil -replace destination -string upload "$work/ExportOptions.plist"
     xcodebuild -exportArchive -archivePath "$archive" -exportPath "$work/upload" \
         -exportOptionsPlist "$work/ExportOptions.plist" -allowProvisioningUpdates \

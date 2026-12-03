@@ -44,8 +44,11 @@ jobs:
           rustup show
 
       - name: Install archive tools
+        env:
+          UPLOAD_TO_TESTFLIGHT: ${{ inputs.upload }}
         run: |
           brew install xcodegen librsvg
+          if [[ "$UPLOAD_TO_TESTFLIGHT" = true ]]; then brew install age; fi
           python3 -m venv "$RUNNER_TEMP/quiet-ios-venv"
           "$RUNNER_TEMP/quiet-ios-venv/bin/python3" -m pip install Pillow
           echo "$RUNNER_TEMP/quiet-ios-venv/bin" >> "$GITHUB_PATH"
@@ -60,4 +63,13 @@ jobs:
           ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          IOS_ARCHIVE_AGE_RECIPIENT: ${{ vars.IOS_ARCHIVE_AGE_RECIPIENT }}
         run: bash prototypes/ios/testflight/ci-release.sh
+
+      - name: Retain encrypted archive and dSYM
+        if: ${{ !cancelled() && inputs.upload == true }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: quiet-md-ios-archive-${{ inputs.build_number }}
+          path: ${{ runner.temp }}/Quiet-${{ inputs.build_number }}.xcarchive.tar.age
+          if-no-files-found: error
