@@ -116,7 +116,7 @@ app="$work/unpacked/Payload/Quiet.app"
 codesign --verify --strict "$app"
 codesign -dv --verbose=4 "$app" 2> "$work/signature.txt"
 grep -q '^Authority=Apple Distribution:' "$work/signature.txt"
-codesign -d --entitlements - "$app" > "$work/entitlements.plist"
+codesign -d --entitlements - --xml "$app" > "$work/entitlements.plist"
 python3 - "$app/Info.plist" "$work/entitlements.plist" "$TEAM_ID" "$bundle" "$BUILD_NUMBER" <<'PY'
 import plistlib
 import sys
