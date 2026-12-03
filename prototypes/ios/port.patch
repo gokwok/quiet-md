@@ -5173,7 +5173,7 @@
          use crate::sidebar::{BATCH_LIMIT, Check, checkbox};
          let sel = self.batch.as_ref()?;
          let on = sel.contains(&e.id);
-@@ -427,6 +439,15 @@
+@@ -427,6 +439,17 @@
      pub(crate) fn home_entries(&self) -> Vec<Entry> {
          match self.home.tab {
              // 我的文档 is the library's top level.
@@ -5182,6 +5182,8 @@
 +            _ if crate::ios::floating() && crate::ios::home_page() == crate::ios::HomePage::Folders => self.level_entries(None).into_iter().filter(|e| e.meta.folder.is_some()).collect(),
 +            // 「收藏」页：收藏的文档，照浏览页的排序。
 +            _ if crate::ios::floating() && crate::ios::home_page() == crate::ios::HomePage::Starred => self.sorted_entries(self.entries.iter().filter(|e| e.meta.folder.is_none() && e.meta.starred > 0).cloned().collect()),
++            // 「未分类」页：不在任何文件夹里的文档（`ios::unsorted_entries`）。
++            _ if crate::ios::floating() && crate::ios::home_page() == crate::ios::HomePage::Unsorted => crate::ios::unsorted_entries(self),
 +            // 「所有标签」页：带标签的文档（选了一个标签时只有带它的）。
 +            _ if crate::ios::floating() && crate::ios::home_page() == crate::ios::HomePage::Tags => self.sorted_entries(crate::ios::tags::entries(self)),
 +            // 那一页没有「我的文档 / 收藏」两个标签：收藏在首页。
@@ -5189,7 +5191,7 @@
              HomeTab::Recent => self.level_entries(None),
              HomeTab::Starred => self.sorted_entries(self.entries.iter().filter(|e| e.meta.folder.is_none() && e.meta.starred > 0).cloned().collect()),
          }
-@@ -484,7 +505,7 @@
+@@ -484,7 +507,7 @@
          fn subpages(blocks: &mut [crate::model::Block], entries: &[&Entry], budget: &mut usize) {
              for b in blocks {
                  if matches!(b.kind, BlockKind::SubPageList) {
@@ -5198,7 +5200,7 @@
                      *budget -= b.children.len();
                  } else {
                      subpages(&mut b.children, entries, budget);
-@@ -495,7 +516,8 @@
+@@ -495,7 +518,8 @@
          let mut budget = 64;
          let mut eqnos = HashMap::new();
          let mut cover = None;
@@ -5208,7 +5210,7 @@
              cover = doc.cover.clone();
              let numbers = crate::editor::equation_numbers(&doc);
              thumb_blocks(&doc.blocks, &mut budget, 0, &numbers, &mut eqnos)
-@@ -515,14 +537,14 @@
+@@ -515,14 +539,14 @@
      fn open_row_menu(&mut self, id: &str, key: &str, cx: &mut Context<Self>) {
          let b = self.more_bounds.borrow().get(key).copied();
          let Some(b) = b else { return };
@@ -5225,7 +5227,7 @@
          div()
              .id(SharedString::from(key.clone()))
              .relative()
-@@ -580,7 +602,7 @@
+@@ -580,7 +604,7 @@
  
      /// A newly opened folder page starts at its top.
      pub(crate) fn reset_folder_scroll(&self) {
@@ -5234,7 +5236,7 @@
          self.home.folder_list_scroll.set_offset(point(px(0.), px(0.)));
      }
  
-@@ -603,19 +625,25 @@
+@@ -603,19 +627,25 @@
          // Too narrow for the search box: a search icon beside +, in the same style.
          let search = self.header_search(window, cx);
          let narrow = search.is_none();
@@ -5264,7 +5266,7 @@
          // Tabs as segmented items: the current one on a quiet fill, no accent.
          let tab = |id: &'static str, label: &'static str, t: HomeTab| {
              let on = self.home.tab == t;
-@@ -641,8 +669,10 @@
+@@ -641,8 +671,10 @@
          };
          // 批量管理: the sidebar's 批量操作 selection, entered and shown here
          // too, with a toolbar of its own.
@@ -5276,7 +5278,7 @@
                  .text_size(px(13.)).line_height(px(20.))
                  .text_color(if enabled { Theme::text() } else { Theme::text_disabled() })
                  .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(Theme::fill_hover())))
-@@ -676,33 +706,50 @@
+@@ -676,33 +708,51 @@
                      .when(n > 0, |d| d.on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx)))))
                  .child(text_btn("home-batch-delete", "bin", crate::settings::text("删除"), n > 0).ml(px(4.))
                      .when(n > 0, |d| d.on_click(cx.listener(|w, _, _, cx| w.ask_batch_delete(cx)))))
@@ -5310,11 +5312,12 @@
 +            let folders = crate::ios::home_page() == crate::ios::HomePage::Folders;
 +            let starred = crate::ios::home_page() == crate::ios::HomePage::Starred;
 +            let tags = crate::ios::home_page() == crate::ios::HomePage::Tags;
-+            let lead = if tags { crate::ios::tags::lead(self, cx) } else if starred { crate::ios::browse_lead_caption(crate::settings::tr("收藏", "Starred"), crate::settings::tr("收藏你想稍后轻松查找的文档。只有你能看到你的收藏。", "Star documents you want to find easily later. Only you can see your stars."), cx) }
++            let unsorted = crate::ios::home_page() == crate::ios::HomePage::Unsorted;
++            let lead = if tags { crate::ios::tags::lead(self, cx) } else if unsorted { crate::ios::unsorted_lead(cx) } else if folders { crate::ios::folders_lead(self, cx) } else if starred { crate::ios::browse_lead_caption(crate::settings::tr("收藏", "Starred"), crate::settings::tr("收藏你想稍后轻松查找的文档。只有你能看到你的收藏。", "Star documents you want to find easily later. Only you can see your stars."), cx) }
 +                else { crate::ios::browse_lead(if folders { crate::settings::tr("文件夹", "Folders") } else { crate::settings::tr("所有文档", "All documents") }, cx) };
-+            let body = if entries.is_empty() { crate::ios::browse_empty(lead, if folders { crate::settings::tr("还没有文件夹", "No folders yet") } else if starred { crate::settings::tr("还没有收藏的文档", "No starred documents yet") } else if tags { crate::settings::tr("还没有带标签的文档", "No tagged documents yet") } else { crate::settings::text("当前列表暂无内容") }) }
++            let body = if entries.is_empty() { crate::ios::browse_empty(lead, if folders { "" } else if unsorted { crate::settings::tr("这个文件夹还是空的", "This folder is empty") } else if starred { crate::settings::tr("还没有收藏的文档", "No starred documents yet") } else if tags { crate::settings::tr("还没有带标签的文档", "No tagged documents yet") } else { crate::settings::text("当前列表暂无内容") }) }
 +                else if self.home.grid { self.render_home_grid(&entries, false, Some(lead), window, cx) } else { self.render_home_list(&entries, false, Some(lead), cx) };
-+            let back = |_: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| { crate::ios::set_home_page(crate::ios::HomePage::Hub); cx.notify(); };
++            let back = |_: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| { crate::ios::set_home_page(crate::ios::home_parent()); cx.notify(); };
 +            // 「选择」时页面不变，只换顶上和底下的按钮（照 Craft）。
 +            if self.batch.is_some() {
 +                let ids = entries.iter().take(crate::sidebar::BATCH_LIMIT).map(|e| e.id.clone()).collect();
@@ -5333,7 +5336,7 @@
          };
          div()
              .flex_1()
-@@ -710,19 +757,24 @@
+@@ -710,19 +760,24 @@
              .h_full()
              .flex()
              .flex_col()
@@ -5362,7 +5365,7 @@
          // The list: 13pt tertiary headers over a hairline; the
          // sorted column in the text colour, semibold, with its arrow.
          let mut header = div()
-@@ -769,7 +821,10 @@
+@@ -769,7 +824,10 @@
              );
          }
          header = header.child(div().w(px(60.)).flex_none());
@@ -5374,7 +5377,7 @@
          if entries.is_empty() {
              rows = rows.child(div().pt(px(72.)).child(empty_state("illus/empty-list.svg", crate::settings::text("当前列表暂无内容"))));
          }
-@@ -787,10 +842,11 @@
+@@ -787,10 +845,11 @@
                  .hover(row_hover)
                  .when(menu_on, |d| d.bg(Theme::fill_hover()).border_color(transparent_black()).rounded(px(ROW_RADIUS)))
                  .on_click(cx.listener(move |w, _, window, cx| w.home_click(&id, window, cx)))
@@ -5387,7 +5390,7 @@
                          cx.notify();
                      }),
                  ))
-@@ -812,58 +868,92 @@
+@@ -812,58 +871,92 @@
              row = row.child(div().w(px(60.)).flex_none().flex().justify_end().pr(px(12.)).when(self.batch.is_none(), |d| d.child(self.home_more(e, format!("home-more-{}", e.id), cx))));
              rows = rows.child(row);
          }
@@ -5496,7 +5499,7 @@
                  div()
                      .size_full()
                      .flex()
-@@ -874,33 +964,177 @@
+@@ -874,33 +967,177 @@
                      .child(div().mt(px(4.)).text_size(px(14.)).line_height(px(22.)).text_color(Theme::text_placeholder()).child(crate::settings::text("空白文档")))
              } else {
                  let mut p = div().size_full().p(px(pad)).overflow_hidden().flex().flex_col();
@@ -5682,7 +5685,7 @@
                      .child(crate::ui::continuous_surface(20., Theme::fill_hover()).size_full())
                      .into_any_element();
              }
-@@ -908,25 +1142,38 @@
+@@ -908,25 +1145,38 @@
                      .id(SharedString::from(format!("home-card-{}", e.id)))
                      .when(check.is_none(), |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |w, ev: &MouseDownEvent, _, cx| w.arm_home_drag(&arm, ev.position, cx))))
                      .child(self.record_home_card(&e.id))
@@ -5726,7 +5729,7 @@
                      .when(self.batch.is_none(), |d| d.child(
                          div().absolute().top(px(8.)).right(px(8.))
                              .when(!menu_on, |d| d.opacity(0.).group_hover("home-card", |s| s.opacity(1.)))
-@@ -937,13 +1184,32 @@
+@@ -937,13 +1187,32 @@
  
      /// 显示设置 and the sort dropdown: the menu panel; the sort item is a
      /// native menu row.
@@ -5761,7 +5764,7 @@
          };
          if self.home.sort_menu
              && let Some(b) = self.home.anchor("home-sort") {
-@@ -959,7 +1225,7 @@
+@@ -959,7 +1228,7 @@
                              w.home.sort = order;
                              w.save_home();
                              w.home.sort_menu = false;
@@ -5770,7 +5773,7 @@
                              w.home.list_scroll.set_offset(point(px(0.), px(0.)));
                              cx.notify();
                          })));
-@@ -969,7 +1235,7 @@
+@@ -969,7 +1238,7 @@
                      .child(menu_label(crate::settings::tr("文件夹优先", "Folders first"), g.clone(), gpui::white()).flex_1())
                      .when(self.home.folders_first && self.home.sort != HomeSort::Manual, |d| d.child(menu_glyph("check", 14., g)))
                      .on_click(cx.listener(|w, _, _, cx| { if w.home.sort == HomeSort::Manual { return; } w.home.folders_first = !w.home.folders_first; w.save_home(); w.home.sort_menu = false; cx.notify(); })));
@@ -7823,7 +7826,16 @@
              .collect();
          ed.update(cx, |e, cx| e.set_sub_pages(pages, cx));
          self.sync_links(cx);
-@@ -177,16 +177,15 @@
+@@ -166,6 +166,8 @@
+ 
+     pub(crate) fn open_move(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+         self.row_menu = None;
++        // 手机：系统的半屏面板（`ios::movepick`），不用这个居中的对话框。
++        if crate::ios::is_compact() { crate::ios::movepick::open(self, ids); cx.notify(); return; }
+         let search = cx.new(|cx| {
+             let mut f = TextField::new("搜索目标位置", cx);
+             f.placeholder_color = Theme::text_placeholder();
+@@ -177,16 +179,15 @@
              }
              cx.notify();
          })];
@@ -7843,7 +7855,7 @@
          cx.notify();
      }
  
-@@ -247,13 +246,15 @@
+@@ -247,13 +248,15 @@
              .child(div().flex_1().min_w_0().ml(px(6.)).flex().child(dlg.search.clone()));
          // The location column reads like a sidebar: a grey surface and
          // a quiet pill for the selected location.
@@ -7861,7 +7873,7 @@
              .child(search)
              .child(
                  div()
-@@ -284,11 +285,11 @@
+@@ -284,11 +287,11 @@
          };
          let title = |t: String| div().ml(px(9.)).flex_1().min_w_0().text_size(px(13.)).line_height(px(20.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(t));
          let page_icon = |e: &Entry| match &e.icon {
@@ -7876,7 +7888,7 @@
          if q.is_empty() {
              list = list.child(
                  row("move-root".into(), dlg.target == Some(None))
-@@ -385,13 +386,14 @@
+@@ -385,13 +388,14 @@
              .child(
                  div().px(px(24.)).mt(px(16.)).mb(px(24.)).child(
                      div()
@@ -7893,7 +7905,7 @@
                          .child(list),
                  ),
              )
-@@ -418,6 +420,8 @@
+@@ -418,6 +422,8 @@
                      .id("move-mask")
                      .absolute()
                      .inset_0()

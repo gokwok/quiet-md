@@ -38,6 +38,7 @@ pub mod crop;
 pub mod coveredit;
 pub mod customise;
 pub mod starpick;
+pub mod movepick;
 pub mod tags;
 pub mod tilt;
 mod astra;
@@ -58,6 +59,7 @@ pub fn asset(path: &str) -> Option<&'static [u8]> {
         "editor-icons/imagine.svg" => Some(include_bytes!("glyphs/imagine.svg")),
         "editor-icons/margin-fingerprint.svg" => Some(include_bytes!("glyphs/fingerprint.svg")),
         "editor-icons/margin-sliders.svg" => Some(include_bytes!("glyphs/sliders.svg")),
+        "icons/unsorted.svg" => Some(include_bytes!("glyphs/unsorted.svg")),
         _ => None,
     }
 }
@@ -209,7 +211,8 @@ pub fn page(main: AnyElement, view: View, folder: Option<(&str, usize)>, sub_dep
     let key = match view {
         View::Doc => PageKey { stack: 0, depth: 100 + sub_depth, folder: 0 },
         View::Folder => PageKey { stack: 0, depth: 2 + folder.map_or(0, |f| f.1) as i32, folder: folder.map_or(0, |f| { use std::hash::{Hash, Hasher}; let mut h = std::hash::DefaultHasher::new(); f.0.hash(&mut h); h.finish() }) },
-        View::Home => PageKey { stack: 0, depth: (home_page() != HomePage::Hub) as i32, folder: 0 },
+        // 从「文件夹」页进的「未分类」比它深一层。
+        View::Home => PageKey { stack: 0, depth: if home_page() == HomePage::Hub { 0 } else if home_parent() != HomePage::Hub { 2 } else { 1 }, folder: 0 },
         // 设置从首页进去，分类下的语音角色还有一层。
         View::Settings => PageKey { stack: 0, depth: 1 + settings_detail() as i32 + sub_depth, folder: 2 },
         // 首页「最近删除」点进去的一页：和「所有文档」同一层，用 `folder` 分开。
@@ -481,7 +484,8 @@ fn dock_inset() -> Pixels { insets().bottom.max(px(12.)) + px(4.) }
 pub fn dock_bottom() -> f32 { f32::from(dock_inset()) + 72. }
 
 /// 主页的大标题和它下面的工具行一共多高（含悬浮按钮那一段）：网格开头留出这么多。
-pub fn home_lead_h() -> f32 { chrome_top() + 56. + LEAD_SEARCH_H + 12. + if matches!(home_page(), HomePage::Starred | HomePage::Tags) || trash_view() || lead_note() { CAPTION_H + 14. } else { 0. } }
+pub fn home_lead_h() -> f32 { chrome_top() + 56. + LEAD_SEARCH_H + 12. + if matches!(home_page(), HomePage::Starred | HomePage::Tags | HomePage::Unsorted) || trash_view() || lead_note() { CAPTION_H + 14. } else { 0. }
+    + if lead_unsorted() { UNSORTED_ROW_H } else { 0. } }
 fn lead_note() -> bool { LEAD_NOTE.with(|n| n.get()) }
 thread_local! { static TRASH_VIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// 这一帧画的是「最近删除」（工作区每帧开头告诉这里）：开头那段多一块说明，网格往下让。
@@ -504,16 +508,43 @@ pub fn large_title_icon(title: impl Into<SharedString>, icon: Option<AnyElement>
         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.into()))
 }
 
-/// 手机上主页分几页：首页（`hub`）、「所有文档」、「文件夹」（顶层的文件夹）、「收藏」和「所有标签」（`tags`）。
+/// 手机上主页分几页：首页（`hub`）、「所有文档」、「文件夹」（顶层的文件夹）、「收藏」、「所有标签」（`tags`）和「未分类」。
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum HomePage { Hub, All, Folders, Starred, Tags }
+pub enum HomePage { Hub, All, Folders, Starred, Tags, Unsorted }
 thread_local! { static HOME_PAGE: std::cell::Cell<HomePage> = const { std::cell::Cell::new(HomePage::Hub) }; }
+// 「未分类」是从首页还是从「文件夹」页进来的：返回回到那里。
+thread_local! { static UNSORTED_FROM: std::cell::Cell<HomePage> = const { std::cell::Cell::new(HomePage::Hub) }; }
 pub fn home_page() -> HomePage { HOME_PAGE.with(|p| p.get()) }
 /// 换页。先拍下这一页（`ios::page` 把它滑走，或者垫到下面）。
 pub fn set_home_page(page: HomePage) {
     if home_page() != page { shot::capture_page(); }
+    if page == HomePage::Unsorted && home_page() != HomePage::Unsorted { UNSORTED_FROM.with(|f| f.set(home_page())); }
     HOME_PAGE.with(|p| p.set(page));
 }
+/// 这一页的上一级：「未分类」回到进来的那一页，别的子页回首页。
+pub fn home_parent() -> HomePage { if home_page() == HomePage::Unsorted { UNSORTED_FROM.with(|f| f.get()) } else { HomePage::Hub } }
+
+/// 「未分类」：不在任何文件夹里的文档，照浏览页的排序。它不是文档库里的条目（没有 Meta、不进回收站），
+/// 只是顶层文档的一个视图，所以没有长按菜单，删不掉，也改不了名。
+pub fn unsorted_entries(w: &Workspace) -> Vec<crate::store::Entry> { w.level_entries(None).into_iter().filter(|e| e.meta.folder.is_none()).collect() }
+/// 「未分类」页开头：大标题、搜索，下面一句说明（照 Craft）。
+pub fn unsorted_lead(cx: &mut Context<Workspace>) -> AnyElement {
+    let tr = crate::settings::tr;
+    browse_lead_caption(tr("未分类", "Unsorted"), tr("没有放进文件夹的文档都会出现在这里。", "Documents not in any folder appear here."), cx)
+}
+/// 「文件夹」页开头：大标题、搜索，下面是「未分类」那一行（和首页同一行），网格多让出它的高度（`home_lead_h`）。
+/// 「选择」时不画：它选不了、也删不掉。
+pub fn folders_lead(w: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
+    let row = w.batch.is_none().then(|| hub::unsorted_row(w, "folders", cx));
+    LEAD_UNSORTED.with(|l| l.set(row.is_some()));
+    div().pt(px(chrome_top())).child(large_title(crate::settings::tr("文件夹", "Folders"))).child(lead_search(crate::settings::tr("搜索", "Search"), cx))
+        .children(row.map(|r| div().mt(px(UNSORTED_ROW_H - 48.)).px(px(8.)).child(r)))
+        .into_any_element()
+}
+/// 「文件夹」页开头「未分类」那一行连上面的空占多高。
+const UNSORTED_ROW_H: f32 = 56.;
+thread_local! { static LEAD_UNSORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+fn lead_unsorted() -> bool { LEAD_UNSORTED.with(|l| l.get()) }
 
 /// 浏览页（所有文档、文件夹、某个文件夹里）是同一套：左上返回，右上「选择」（进批量管理）和「…」
 /// （新建文件夹、显示方式、排序），大标题和搜索跟着内容滚走。
@@ -573,7 +604,7 @@ thread_local! { static LEAD_NOTE: std::cell::Cell<bool> = const { std::cell::Cel
 /// 这一帧的文件夹页开头有没有说明那一块。
 fn set_lead_note(on: bool) { LEAD_NOTE.with(|n| n.set(on)); }
 /// 每帧开头清掉：只有画了带说明的开头的那一页才算。
-pub fn clear_lead_note() { set_lead_note(false); }
+pub fn clear_lead_note() { set_lead_note(false); LEAD_UNSORTED.with(|l| l.set(false)); }
 /// 文件夹图标的颜色：它自己选的那个（`Meta::folder_color`，文档里的颜色名），没选就是平常的图标色。
 pub fn folder_tint(e: &crate::store::Entry) -> Hsla { e.meta.folder_color.as_deref().and_then(crate::theme::callout_border_swatch).unwrap_or_else(Theme::icon) }
 /// 「收藏」页开头（照 Craft）：大标题、搜索，下面一块浅色圆角底上的一句说明。
@@ -1273,7 +1304,7 @@ pub fn back(w: &mut Workspace, ev: &BackGestureEvent, window: &mut Window, cx: &
     match w.view {
         View::Doc => doc_back(w, window, cx),
         View::Folder | View::Trash => w.show_view(View::Home, cx),
-        View::Home if home_page() != HomePage::Hub => { set_home_page(HomePage::Hub); cx.notify(); }
+        View::Home if home_page() != HomePage::Hub => { set_home_page(home_parent()); cx.notify(); }
         View::Settings if settings_detail() => settings_back(w, cx),
         View::Settings => w.show_view(View::Home, cx),
         // 有标签栏时主页不拉抽屉。
@@ -1287,7 +1318,7 @@ fn pop(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
             Some(parent) => { w.open(&parent, window, cx); }
             None => w.show_view(View::Home, cx),
         },
-        View::Home => { set_home_page(HomePage::Hub); cx.notify(); }
+        View::Home => { set_home_page(home_parent()); cx.notify(); }
         View::Settings if settings_detail() => settings_back(w, cx),
         View::Doc => doc_back(w, window, cx),
         _ => w.show_view(View::Home, cx),
