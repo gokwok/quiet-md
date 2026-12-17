@@ -29,14 +29,17 @@ fn placeholder_root() -> PathBuf { std::env::temp_dir().join(format!("quiet-md-s
 pub fn prepare(scripted: bool) {
     let home = crate::store::Store::home_dir();
     let forced = std::env::var_os("QUIET_MD_SETUP").is_some();
-    if spaces::current().is_none() && !forced {
+    let mut current = if forced { None } else { spaces::current() };
+    if current.is_none() && !forced {
         if scripted {
             if let Err(err) = crate::store::Store::open_at(home.clone()) { crate::logging::fatal(&format!("无法初始化文档库 / Could not set up the library at {}", home.display()), &err); }
-        } else if std::env::var_os("QUIET_MD_HOME").is_some() && let Err(err) = crate::guides::initialize(&home) {
-            crate::logging::fatal(&format!("无法初始化文档库 / Could not set up the library at {}", home.display()), &err);
+            current = spaces::current();
+        } else if std::env::var_os("QUIET_MD_HOME").is_some() {
+            if let Err(err) = crate::guides::initialize(&home) { crate::logging::fatal(&format!("无法初始化文档库 / Could not set up the library at {}", home.display()), &err); }
+            current = spaces::current();
         }
     }
-    match spaces::current().filter(|_| !forced) {
+    match current {
         Some(s) => crate::store::set_root(s.root),
         None => {
             SETUP.store(true, Ordering::Relaxed);

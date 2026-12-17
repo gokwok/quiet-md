@@ -76,6 +76,22 @@ pub fn load() {
     apply(p);
 }
 
+#[allow(dead_code)]
+pub fn ensure_loaded() {
+    if PREFS.read().unwrap().is_none() { load(); }
+}
+
+/// Borrow the current preferences under a shared read lock without cloning.
+#[allow(dead_code)]
+pub fn with_prefs<R>(f: impl FnOnce(&Preferences) -> R) -> R {
+    ensure_loaded();
+    let guard = PREFS.read().unwrap();
+    match guard.as_ref() {
+        Some(p) => f(p),
+        None => f(&Preferences::default()),
+    }
+}
+
 fn apply(p: Preferences) {
     FEISHU.store(p.feishu, Ordering::Relaxed);
     ENGLISH.store(p.english, Ordering::Relaxed);
@@ -106,11 +122,11 @@ pub fn apply_appearance(pref: &str) {
 
 /// Draw light or dark as the preference and the system say; true when the look changed.
 pub fn sync_dark(cx: &App) -> bool {
-    let on = match prefs().appearance.as_str() {
+    let on = with_prefs(|p| match p.appearance.as_str() {
         "light" => false,
         "dark" => true,
         _ => matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
-    };
+    });
     let changed = theme::set_dark(on);
     if changed { themes::touch(); }
     changed

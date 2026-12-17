@@ -27,6 +27,25 @@ macro_rules! send {
 
 pub fn install() { fdl_core::file_io::install(Arc::new(AppleFiles)); }
 struct AppleFiles;
+
+/// iOS app sandbox root (`NSHomeDirectory()`): files inside it (local Documents,
+/// Library/Application Support, tmp) are private to this single-process sandbox
+/// and never reside in iCloud Mobile Documents or external File Provider volumes.
+#[cfg(target_os = "ios")]
+pub fn is_local_sandbox(path: &Path) -> bool {
+    static ROOTS: std::sync::OnceLock<(PathBuf, Option<PathBuf>)> = std::sync::OnceLock::new();
+    let (home, canon) = ROOTS.get_or_init(|| {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let canon = home.canonicalize().ok().filter(|c| c != &home);
+        (home, canon)
+    });
+    if home.as_os_str().is_empty() { return false; }
+    path.starts_with(home) || canon.as_ref().is_some_and(|c| path.starts_with(c))
+}
+
+#[cfg(not(target_os = "ios"))]
+#[allow(dead_code)]
+pub fn is_local_sandbox(_path: &Path) -> bool { false }
 thread_local! { static CURRENT: Cell<*mut Object> = const { Cell::new(std::ptr::null_mut()) }; }
 struct Current(*mut Object);
 impl Drop for Current { fn drop(&mut self) { CURRENT.with(|c| c.set(self.0)); } }
@@ -69,6 +88,10 @@ impl Coordinator for AppleFiles {
     fn download_state(&self, path: &Path) -> io::Result<fdl_core::file_io::DownloadState> { download_state(path) }
     fn request_download(&self, path: &Path) -> io::Result<()> { request_download(path) }
     fn access(&self, request: Access<'_>, run: &mut dyn FnMut(&Path, Option<&Path>) -> io::Result<()>) -> io::Result<()> {
+        let (first, second) = request.paths();
+        if is_local_sandbox(&first) && second.as_deref().is_none_or(is_local_sandbox) {
+            return run(&first, second.as_deref());
+        }
         unsafe {
             let pool: *mut Object = send![class!(NSAutoreleasePool), new];
             let _pool = Owned(pool);
@@ -82,7 +105,6 @@ impl Coordinator for AppleFiles {
             let coordinator = _coordinator.as_ref().map(|c| c.0).unwrap_or(previous);
             let _current = Current(previous);
             CURRENT.with(|c| c.set(coordinator));
-            let (first, second) = request.paths();
             let a = url(&first)?;
             let b = second.as_deref().map(url).transpose()?;
             let action = RefCell::new(run);
@@ -262,23 +284,23 @@ fn nsstring(text: &str) -> io::Result<*mut Object> {
 
 fn download_state(file: &Path) -> io::Result<fdl_core::file_io::DownloadState> {
     use fdl_core::file_io::DownloadState as State;
-    let result = fdl_core::file_io::with_inspect(file, |actual| unsafe {
+    if is_local_sandbox(file) {
+        return Ok(if file.exists() { State::Ready } else { State::Missing });
+    }
+    if !file.exists() {
+        let stub = file.file_name().map(|n| file.with_file_name(format!(".{}.icloud", n.to_string_lossy())));
+        return Ok(if stub.is_some_and(|p| p.exists()) { State::Waiting } else { State::Missing });
+    }
+    // Reading NSURL resource values does not require a synchronous NSFileCoordinator XPC round-trip.
+    unsafe {
         let pool: *mut Object = send![class!(NSAutoreleasePool), new]; let _pool = Owned(pool);
-        let u = url(actual)?;
-        if !truth(resource(u, NSURLIsUbiquitousItemKey)?) { return Ok(if actual.exists() { State::Ready } else { State::Missing }); }
+        let u = url(file)?;
+        if !truth(resource(u, NSURLIsUbiquitousItemKey)?) { return Ok(State::Ready); }
         let status = resource(u, NSURLUbiquitousItemDownloadingStatusKey)?;
         if !status.is_null() && send![status, isEqualToString: NSURLUbiquitousItemDownloadingStatusCurrent] { return Ok(State::Ready); }
         let failure = resource(u, NSURLUbiquitousItemDownloadingErrorKey)?;
         if !failure.is_null() { return Ok(State::Failed(error(failure).to_string())); }
         Ok(if truth(resource(u, NSURLUbiquitousItemIsDownloadingKey)?) { State::Downloading } else { State::Waiting })
-    });
-    match result {
-        Ok(s) => Ok(s),
-        Err(e) if e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotFound) => {
-            let stub = file.file_name().map(|n| file.with_file_name(format!(".{}.icloud", n.to_string_lossy())));
-            Ok(if stub.is_some_and(|p| p.exists()) { State::Waiting } else { State::Missing })
-        }
-        Err(e) => Err(io::Error::other(e.to_string())),
     }
 }
 
@@ -306,6 +328,7 @@ thread_local! { static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None
 
 /// Metadata notifications cover iCloud downloads as well as remote edits.
 pub fn watch(root: &Path) -> io::Result<()> {
+    if is_local_sandbox(root) { return Ok(()); }
     WATCH.with(|slot| {
         if slot.borrow().as_ref().is_some_and(|w| w.root == root) { return Ok(()); }
         *slot.borrow_mut() = None;
@@ -322,7 +345,7 @@ pub fn watch(root: &Path) -> io::Result<()> {
             let predicate: *mut Object = send![class!(NSPredicate), predicateWithFormat: nsstring("%K BEGINSWITH %@")?, argumentArray: args];
             let _: () = send![query.0, setPredicate: predicate];
             let center: *mut Object = send![class!(NSNotificationCenter), defaultCenter];
-            let changed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let mut observers = vec![];
             for notification in [NSMetadataQueryDidFinishGatheringNotification, NSMetadataQueryDidUpdateNotification] {
                 let flag = changed.clone();

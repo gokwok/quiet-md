@@ -12,6 +12,10 @@ impl SharedStore {
     pub fn replace(&self, store: Store) { *self.0.borrow_mut() = store; }
     pub fn take_warnings(&self) -> Vec<String> { std::mem::take(&mut self.0.borrow_mut().warnings) }
     pub fn list(&mut self) -> Vec<Entry> { self.0.borrow_mut().list() }
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn list_cached(&mut self) -> Vec<Entry> { self.0.borrow_mut().list_cached() }
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub fn list_trash_cached(&mut self) -> Vec<TrashEntry> { self.0.borrow_mut().list_trash_cached() }
     pub fn externally_changed(&self, id: &str) -> Result<bool> { self.0.borrow().externally_changed(id) }
     pub fn download_state(&self, id: &str) -> DownloadState { self.0.borrow().download_state(id) }
     pub fn load(&self, id: &str) -> Result<Document> { self.0.borrow_mut().load(id) }

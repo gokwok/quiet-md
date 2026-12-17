@@ -2289,7 +2289,13 @@ impl Editor {
     // ---- mouse
 
     fn pos_at(&self, p: Point<Pixels>) -> Option<Pos> {
-        let us = self.core.units();
+        let owned;
+        let us: &[core::Unit] = if self.frame.generation == Some(self.core.generation) && !self.frame.units.is_empty() {
+            &self.frame.units
+        } else {
+            owned = self.core.units();
+            &owned
+        };
         let atomic = {
             let bb = self.block_bounds.borrow();
             us.iter().filter(|u| !u.text).find(|u| bb.get(&u.id).is_some_and(|b| b.contains(&p))).map(|u| u.id)

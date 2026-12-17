@@ -39,14 +39,37 @@ pub fn is_block(src: &str) -> bool {
     false
 }
 
+static FONTS_TS: std::sync::OnceLock<std::sync::Arc<TextSystem>> = std::sync::OnceLock::new();
+static FONTS_LOADED: std::sync::Once = std::sync::Once::new();
+
 /// Register the KaTeX fonts (MIT, bundled under assets/fonts/katex).
 pub fn load_fonts(cx: &App) {
-    let fonts = crate::assets::FILES
-        .iter()
-        .filter(|(p, _)| p.starts_with("fonts/katex/") && p.ends_with(".ttf"))
-        .map(|(_, b)| std::borrow::Cow::Borrowed(*b))
-        .collect();
-    let _ = cx.text_system().add_fonts(fonts);
+    let _ = FONTS_TS.set(cx.text_system().clone());
+    ensure_fonts();
+}
+
+/// Defer KaTeX font registration off the cold-start critical path: warms up
+/// lazily on first equation layout (and optionally on a background thread).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn defer_fonts(cx: &App) {
+    let ts = cx.text_system().clone();
+    let _ = FONTS_TS.set(ts);
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+        cx.background_executor().spawn(async move { ensure_fonts(); }).await;
+    }).detach();
+}
+
+pub fn ensure_fonts() {
+    FONTS_LOADED.call_once(|| {
+        let Some(ts) = FONTS_TS.get() else { return; };
+        let fonts = crate::assets::FILES
+            .iter()
+            .filter(|(p, _)| p.starts_with("fonts/katex/") && p.ends_with(".ttf"))
+            .map(|(_, b)| std::borrow::Cow::Borrowed(*b))
+            .collect();
+        let _ = ts.add_fonts(fonts);
+    });
 }
 
 static SVGS: LazyLock<Mutex<HashMap<String, Vec<u8>>>> = LazyLock::new(Default::default);
@@ -149,6 +172,7 @@ pub fn numbers_in(src: &str) -> u32 {
 /// Lay out `src` at `font_px`; `None` when KaTeX rejects it (无效公式).
 /// Equation numbers count up from `eqno + 1` (`counter-reset: katexEqnNo eqno`).
 pub fn layout(src: &str, display: bool, font_px: f32, color: Hsla, eqno: u32, window: &Window) -> Option<Rc<Math>> {
+    ensure_fonts();
     let key = (src.to_string(), display, font_px.to_bits(), u32::from(Rgba::from(color)), eqno);
     if let Some(hit) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
         return hit;

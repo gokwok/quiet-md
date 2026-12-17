@@ -31,6 +31,8 @@ pub fn start(cx: &mut App) {
     if !cx.windows().is_empty() && let Some(report) = cx.global_mut::<SyncState>().pending.take() { publish(report, &[], true, cx); }
     if cx.global::<SyncState>().running { return; }
     let root = Store::root_dir();
+    #[cfg(target_os = "ios")]
+    if crate::apple_files::is_local_sandbox(&root) { return; }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     let notified = { let _ = crate::apple_files::watch(&root); crate::apple_files::watch_changed() };
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -56,7 +58,8 @@ fn scan(store: &mut Store, root: &Path, previous: &Snapshot, notified: bool) -> 
     let mut snapshot = Snapshot::new();
     let mut documents = vec![];
     let mut report = ConflictReport::default();
-    store.list();
+    let initial = previous.is_empty();
+    if !initial { store.list(); }
     for directory in ["docs", "trash"] {
         let Ok(entries) = fdl_core::file_io::read_dir(root.join(directory)) else { continue; };
         for entry in entries.flatten() {
@@ -69,8 +72,8 @@ fn scan(store: &mut Store, root: &Path, previous: &Snapshot, notified: bool) -> 
             };
             // Text and metadata are small: request all of them. Images are
             // requested by the picture loader only when they become visible.
-            if previous.is_empty() || !state.ready() || !previous.contains_key(&path) { let _ = fdl_core::file_io::request_download(&path); }
-            let changed = previous.get(&path) != Some(&(stamp.0, stamp.1, state.clone()));
+            if !state.ready() || (!initial && !previous.contains_key(&path)) { let _ = fdl_core::file_io::request_download(&path); }
+            let changed = !initial && previous.get(&path) != Some(&(stamp.0, stamp.1, state.clone()));
             if directory == "docs" && changed && state.ready() && matches!(path.extension().and_then(|e| e.to_str()), Some("xml" | "md"))
                 && let Some(id) = path.file_stem().and_then(|s| s.to_str()).filter(|id| uuid::Uuid::parse_str(id).is_ok())
                 && matches!(store.download_state(id), DownloadState::Ready | DownloadState::Missing) {
@@ -79,15 +82,16 @@ fn scan(store: &mut Store, root: &Path, previous: &Snapshot, notified: bool) -> 
             snapshot.insert(path, (stamp.0, stamp.1, state));
         }
     }
-    let changed = notified || &snapshot != previous;
-    if changed {
+    let changed = if initial { notified } else { notified || &snapshot != previous };
+    if initial || changed {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         let conflicts = store.resolve_conflicts(&crate::apple_files::Versions);
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         let conflicts = store.resolve_conflicts(&NoVersions);
         report.copies = conflicts.copies; report.merged = conflicts.merged; report.errors.extend(conflicts.errors);
     }
-    (snapshot, report, documents, changed)
+    let notify = changed || !report.copies.is_empty() || report.merged > 0;
+    (snapshot, report, documents, notify)
 }
 
 fn publish(report: ConflictReport, documents: &[String], changed: bool, cx: &mut App) {

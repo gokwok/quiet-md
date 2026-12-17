@@ -36,8 +36,8 @@ pub(super) struct R<'a> {
 #[derive(Default)]
 pub(super) struct Frame {
     /// `core.generation` that `units` / `eqnos` were computed at.
-    generation: Option<u64>,
-    units: Rc<Vec<Unit>>,
+    pub(super) generation: Option<u64>,
+    pub(super) units: Rc<Vec<Unit>>,
     pub eqnos: Rc<HashMap<BlockId, u32>>,
     selected: Rc<HashSet<BlockId>>,
     focused: bool,
