@@ -50,24 +50,48 @@ pub fn fade(paper: Hsla) -> Div {
     div().absolute().left_0().right_0().bottom_0().h(px(FADE)).bg(linear_gradient(180., linear_color_stop(paper.opacity(0.), 0.), linear_color_stop(paper.opacity(0.95), 1.)))
 }
 
-/// 还没量的卡片估多高：纸的边距、标题，加上正文按缩略图的字号排下来的行数。
+/// 还没量的卡片估多高：纸的边距、标题，加上正文按缩略图的字号排下来的行数。零堆分配流式估算。
 fn guess(e: &Entry, w: f32) -> f32 {
     let per_line = ((w - PAD * 2.) / GLYPH).max(1.);
     let mut h = PAD * 2. + TITLE;
-    for para in e.body.chars().take(PEEK).collect::<String>().split('\n') {
-        // 西文字母约半个汉字宽。
-        let width: f32 = para.chars().map(|c| if c.is_ascii() { 0.55 } else { 1. }).sum();
-        if width == 0. { continue; }
-        h += (width / per_line).ceil() * LINE + PARA;
-        if h > w * MAX { break; }
+    let mut width = 0.0f32;
+    for c in e.body.chars().take(PEEK) {
+        if c == '\n' {
+            if width > 0. {
+                h += (width / per_line).ceil() * LINE + PARA;
+                if h > w * MAX { return h; }
+                width = 0.;
+            }
+        } else {
+            width += if c.is_ascii() { 0.55 } else { 1. };
+        }
     }
+    if width > 0. { h += (width / per_line).ceil() * LINE + PARA; }
     h
+}
+
+fn hash_style(style: &Option<crate::store::DocStyle>, h: &mut rustc_hash::FxHasher) {
+    let Some(s) = style else { 0u8.hash(h); return; };
+    1u8.hash(h);
+    (&s.text, &s.font, &s.paper, s.faded).hash(h);
+    match &s.divider {
+        None => 0u8.hash(h),
+        Some(crate::store::DividerStyle::Tape { pattern, color }) => (1u8, pattern, color).hash(h),
+        Some(crate::store::DividerStyle::Doodle) => 2u8.hash(h),
+    }
+    match &s.background {
+        None => 0u8.hash(h),
+        Some(crate::store::Backdrop::Color { color }) => (1u8, color).hash(h),
+        Some(crate::store::Backdrop::Gradient { from, to, dir }) => (2u8, from, to, dir).hash(h),
+        Some(crate::store::Backdrop::Image { src, blur }) => (3u8, src, blur).hash(h),
+    }
 }
 
 /// 整篇内容要多高的卡片：`render_home_card` 的那一页按同样的宽排一遍。
 fn measure(w: &Workspace, e: &Entry, cw: f32, window: &mut Window, cx: &mut App) -> f32 {
     let mut stamp = rustc_hash::FxHasher::default();
-    (e.meta.modified, &e.title, &e.icon, e.meta.starred > 0, format!("{:?}", e.meta.style), super::style::cjk::generation(), crate::editor_theme::body_size().to_bits()).hash(&mut stamp);
+    (e.meta.modified, &e.title, &e.icon, e.meta.starred > 0, super::style::cjk::generation(), crate::editor_theme::body_size().to_bits()).hash(&mut stamp);
+    hash_style(&e.meta.style, &mut stamp);
     let (key, stamp) = ((e.id.clone(), cw.to_bits()), stamp.finish());
     if let Some((s, h)) = HEIGHTS.with(|m| m.borrow().get(&key).copied()) && s == stamp { return h; }
     let frame = if e.meta.style.as_ref().is_some_and(|s| s.background.is_some()) { FRAME } else { 0. };

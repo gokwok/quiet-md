@@ -73,13 +73,13 @@ fn section_head(id: &'static str, title: &'static str, open: Option<Box<dyn Fn(&
 }
 
 /// 长按出这一项的菜单，和主页的卡片一样挂在右键上。
-fn with_menu(w: &Workspace, row: Stateful<Div>, e: &Entry, cx: &mut Context<Workspace>) -> Stateful<Div> {
+fn with_menu(w: &Workspace, row: Stateful<Div>, e: &Entry, child_count: usize, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let id = e.id.clone();
     // 菜单开着时这一行浮在菜单上，原处不再留一份。
     // 这一行长按时用自己的键：上面快速访问里同一篇的卡片不跟着藏。
     let key = format!("{}#row", e.id);
     let row = if super::menu::context_hidden(&key) { row.opacity(0.) } else { row };
-    row.children(super::row_context_at(w, &e.id, &key, 12.)).on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
+    row.children(super::row_context_entry(w, e, &key, child_count, 12.)).on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
         w.row_menu = Some(RowMenu { id: id.clone(), pos: ev.position, corner: Anchor::TopLeft, sub: false, batch: false });
         cx.notify();
     }))
@@ -108,7 +108,10 @@ fn download_label(e: &Entry) -> Option<Div> {
 /// 「未分类」那一行（照 Craft）：托盘图标，右边篇数（没有时不显示）和箭头，点了进「未分类」页。
 /// 它不是文档库里的条目（`ios::unsorted_entries`），所以不挂长按菜单：删不掉，也改不了名。首页和「文件夹」页各一行，`key` 分开。
 pub fn unsorted_row(w: &Workspace, key: &str, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    let n = super::unsorted_entries(w).len();
+    let n = w.entries.iter().filter(|e| e.meta.folder.is_none() && e.meta.parent.is_none()).count();
+    unsorted_row_with(n, key, cx)
+}
+fn unsorted_row_with(n: usize, key: &str, cx: &mut Context<Workspace>) -> Stateful<Div> {
     // 箭头和文件夹行的展开箭头摆在同一处（同宽的格子），一列对齐。
     row(SharedString::from(format!("{key}-unsorted")), crate::ui::icon("unsorted", 20., Theme::icon()), tr("未分类", "Unsorted").to_string(), (n > 0).then_some(n), false)
         .child(div().flex_none().h_full().w(px(36.)).mr(px(-12.)).flex().items_center().justify_center().child(crate::ui::icon("chevron-right", 14., Theme::text_caption())))
@@ -116,12 +119,12 @@ pub fn unsorted_row(w: &Workspace, key: &str, cx: &mut Context<Workspace>) -> St
 }
 
 /// 文件夹那一行，展开着就接着它里面的东西（文件夹也能再展开），`depth` 是缩进的层数。
-fn folder_rows(w: &Workspace, e: &Entry, depth: usize, out: &mut Vec<(AnyElement, usize)>, cx: &mut Context<Workspace>) {
+fn folder_rows(w: &Workspace, e: &Entry, depth: usize, counts: &std::collections::HashMap<&str, usize>, out: &mut Vec<(AnyElement, usize)>, cx: &mut Context<Workspace>) {
     let open_id = e.id.clone();
     let key = if depth == 0 { "folder" } else { "folder-in" };
     let mut r = row(SharedString::from(format!("hub-{key}-{}", e.id)), entry_icon(w, e), display_title(&e.title), None, false);
+    let n = if e.meta.folder.is_some() { counts.get(e.id.as_str()).copied().unwrap_or(0) } else { 0 };
     if e.meta.folder.is_some() {
-        let n = w.entries.iter().filter(|c| c.meta.parent.as_deref() == Some(e.id.as_str())).count();
         let open = expanded(&e.id);
         let flip = e.id.clone();
         r = r.child(div().flex_none().text_size(px(16.)).text_color(Theme::text_caption()).child(n.to_string()))
@@ -131,19 +134,27 @@ fn folder_rows(w: &Workspace, e: &Entry, depth: usize, out: &mut Vec<(AnyElement
                 .child(crate::ui::icon(if open { "chevron-down" } else { "chevron-right" }, 14., Theme::text_caption()))
                 .on_click(cx.listener(move |_, _, _, cx| { cx.stop_propagation(); toggle(&flip); cx.notify(); })));
     }
-    let r = with_menu(w, r.children(download_label(e)), e, cx).pl(px(16. + depth as f32 * INDENT))
+    let r = with_menu(w, r.children(download_label(e)), e, n, cx).pl(px(16. + depth as f32 * INDENT))
         .on_click(cx.listener(move |w, _, window, cx| w.open(&open_id, window, cx)));
     out.push((r.into_any_element(), depth));
     if e.meta.folder.is_some() && expanded(&e.id) {
-        for c in w.level_entries(Some(&e.id)) { folder_rows(w, &c, depth + 1, out, cx); }
+        for c in w.level_entries(Some(&e.id)) { folder_rows(w, &c, depth + 1, counts, out, cx); }
     }
 }
 
 pub fn render(w: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let scroll = SCROLL.with(Clone::clone);
     let layout = customise::layout();
+    // 一次遍历统计所有文件夹直接子项数与未分类数，避免每行 O(N) 重复扫描。
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut unsorted_count = 0usize;
+    let mut starred: Vec<&Entry> = Vec::new();
+    for e in &w.entries {
+        if let Some(p) = e.meta.parent.as_deref() { *counts.entry(p).or_insert(0) += 1; }
+        else if e.meta.folder.is_none() { unsorted_count += 1; }
+        if e.meta.folder.is_none() && e.meta.starred > 0 { starred.push(e); }
+    }
     // 最近收藏的在前。
-    let mut starred: Vec<Entry> = w.entries.iter().filter(|e| e.meta.folder.is_none() && e.meta.starred > 0).cloned().collect();
     starred.sort_by(|a, b| b.meta.starred.cmp(&a.meta.starred));
     let folders: Vec<Entry> = w.level_entries(None).into_iter().filter(|e| e.meta.folder.is_some()).collect();
 
@@ -151,9 +162,9 @@ pub fn render(w: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let card_h = CARD_W * (264. / 236.);
     let quick = match layout.quick {
         Quick::Off => None,
-        Quick::Starred => Some((starred.iter().take(QUICK_MAX).cloned().collect::<Vec<_>>(), tr("收藏的文档会出现在这里。", "Starred documents show up here."))),
+        Quick::Starred => Some((starred.iter().take(QUICK_MAX).copied().collect::<Vec<_>>(), tr("收藏的文档会出现在这里。", "Starred documents show up here."))),
         Quick::Recent => {
-            let mut recent: Vec<Entry> = w.entries.iter().filter(|e| e.meta.folder.is_none() && e.meta.opened > 0).cloned().collect();
+            let mut recent: Vec<&Entry> = w.entries.iter().filter(|e| e.meta.folder.is_none() && e.meta.opened > 0).collect();
             recent.sort_by(|a, b| b.meta.opened.cmp(&a.meta.opened));
             recent.truncate(QUICK_MAX);
             Some((recent, tr("最近打开的文档会出现在这里。", "Documents you open show up here.")))
@@ -175,7 +186,7 @@ pub fn render(w: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let open = |e: &Entry, key: &str, count: Option<usize>, cx: &mut Context<Workspace>| {
         let id = e.id.clone();
         with_menu(w, row(SharedString::from(format!("hub-{key}-{}", e.id)), entry_icon(w, e), display_title(&e.title), count, true)
-            .children(download_label(e)), e, cx)
+            .children(download_label(e)), e, 0, cx)
             .on_click(cx.listener(move |w, _, window, cx| w.open(&id, window, cx))).into_any_element()
     };
 
@@ -190,8 +201,8 @@ pub fn render(w: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
                 let mut rows: Vec<(AnyElement, usize)> = vec![];
                 // 「未分类」总在最前，不随排序动（照 Craft）。
                 if !super::folders_folded() {
-                    rows.push((unsorted_row(w, "hub", cx).into_any_element(), 0));
-                    for e in &folders { folder_rows(w, e, 0, &mut rows, cx); }
+                    rows.push((unsorted_row_with(unsorted_count, "hub", cx).into_any_element(), 0));
+                    for e in &folders { folder_rows(w, e, 0, &counts, &mut rows, cx); }
                 }
                 sections.push(head.into_any_element());
                 if !rows.is_empty() { sections.push(indented_group(rows).into_any_element()); }
@@ -285,6 +296,15 @@ pub fn trash_entries(w: &Workspace) -> Vec<crate::store::Entry> {
         let mut c = c.borrow_mut();
         if c.0 != key { *c = (key, w.store.trash_entries()); }
         c.1.clone()
+    })
+}
+/// 查单篇回收站文档标题而不克隆整张回收站列表。
+pub fn trash_title(w: &Workspace, id: &str) -> Option<String> {
+    let key: Vec<(String, u64)> = w.trash.iter().map(|t| (t.id.clone(), t.deleted)).collect();
+    TRASH.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != key { *c = (key, w.store.trash_entries()); }
+        c.1.iter().find(|e| e.id == id).map(|e| display_title(&e.title))
     })
 }
 

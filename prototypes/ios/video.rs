@@ -116,8 +116,50 @@ pub fn thumb(p: &Path, dir: &Path) -> Option<PathBuf> {
         let data = UIImagePNGRepresentation(ui);
         if data.is_null() { return None; }
         let written: bool = msg_send![data, writeToFile: super::glass::ns_string(&to.to_string_lossy()), atomically: true];
+        if written { POSTER_REV.fetch_add(1, std::sync::atomic::Ordering::Release); }
         written.then_some(to)
     })
+}
+
+type Poster = (PathBuf, f32, f32);
+static POSTER_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+thread_local! {
+    static POSTERS: RefCell<std::collections::HashMap<PathBuf, (u64, std::time::Instant, Option<Poster>)>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// 路径是视频本身。后台写完立即重读，外部替换或同步来的文件也定期复查。
+pub fn poster_cached(path: &Path) -> Option<(PathBuf, f32, f32)> {
+    let rev = POSTER_REV.load(std::sync::atomic::Ordering::Acquire);
+    if let Some(hit) = POSTERS.with(|p| p.borrow().get(path).filter(|(r, at, _)| *r == rev && at.elapsed().as_secs() < 2).map(|v| v.2.clone())) { return hit; }
+    let poster = read_poster(path);
+    POSTERS.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.len() >= 256 { p.retain(|_, (_, at, _)| at.elapsed().as_secs() < 2); }
+        p.insert(path.to_owned(), (rev, std::time::Instant::now(), poster.clone()));
+    });
+    poster
+}
+
+// 和 editor::file::thumb_dir 同一套目录名。
+fn poster_dir(path: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut h = rustc_hash::FxHasher::default();
+    path.hash(&mut h);
+    if let Ok(m) = std::fs::metadata(path) { m.len().hash(&mut h); m.modified().ok().hash(&mut h); }
+    crate::store::Store::assets_dir().join("thumbs").join(format!("{:016x}", h.finish()))
+}
+fn read_poster(path: &Path) -> Option<Poster> {
+    use std::io::Read;
+    let dir = poster_dir(path);
+    let png = std::fs::read_dir(dir).ok().into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "png"));
+    let Some(png) = png else {
+        poster_later(path.to_owned(), |p| { let dir = poster_dir(p); std::fs::create_dir_all(&dir).ok()?; thumb(p, &dir) });
+        return None;
+    };
+    let mut head = [0u8; 24];
+    std::fs::File::open(&png).ok()?.read_exact(&mut head).ok()?;
+    let (w, h) = (u32::from_be_bytes(head[16..20].try_into().ok()?), u32::from_be_bytes(head[20..24].try_into().ok()?));
+    (w > 0 && h > 0).then_some((png, w as f32, h as f32))
 }
 
 /// 主页卡片要画一个还没截过的视频（这篇从没打开过）：后台截好，回主线程再画一帧。同一个文件只截一次。
@@ -332,12 +374,14 @@ fn loops() -> Vec<String> {
         (0..n).filter_map(|i| { let s: *mut AnyObject = msg_send![a, objectAtIndex: i]; let c: *const std::ffi::c_char = msg_send![s, UTF8String]; (!c.is_null()).then(|| std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned()) }).collect()
     }
 }
-fn looping(p: &Path) -> bool { loops().contains(&loop_key(p)) }
+thread_local! { static LOOP_KEYS: RefCell<Vec<String>> = RefCell::new(loops()); }
+fn looping(p: &Path) -> bool { LOOP_KEYS.with(|l| l.borrow().contains(&loop_key(p))) }
 fn set_looping(p: &Path, on: bool) {
     let key = loop_key(p);
-    let mut all = loops();
+    let mut all = LOOP_KEYS.with(|l| l.borrow().clone());
     all.retain(|k| *k != key);
     if on { all.push(key); }
+    LOOP_KEYS.with(|l| l.borrow_mut().clone_from(&all));
     unsafe {
         let a: *mut AnyObject = msg_send![class(c"NSMutableArray").unwrap(), array];
         for k in &all { let _: () = msg_send![a, addObject: super::glass::ns_string(k)]; }

@@ -8,6 +8,7 @@
 //! 否则快照里会带着一份标签栏，滑走时从真的那份底下透出来。
 use std::cell::{Cell, RefCell};
 use std::panic::Location;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -51,8 +52,28 @@ pub fn attach(window: &Window) {
 // 快照挪开时底下可能还什么都没有。所以在 Metal 图层上挂个钩子：每次 GPUI 要一块新的画布（`nextDrawable`），
 // 给它登记「上屏时」的回调，记下已经上屏的最新一帧。只改这一个图层实例的类（像 KVO 那样），不动 GPUI。
 
-static REQUESTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static PRESENTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static REQUESTED: AtomicU64 = AtomicU64::new(0);
+static PRESENTED: AtomicU64 = AtomicU64::new(0);
+static WAKE: AtomicU64 = AtomicU64::new(0);
+
+// GPU 线程只交回帧号。主线程再核对一次，旧回调不能推进下一次换页。
+fn presented(seq: u64) {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        static _dispatch_main_q: c_void;
+        fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
+    }
+    extern "C" fn resume(context: *mut c_void) {
+        if TARGET.with(|t| t.get().0) != Some(context as u64) { return; }
+        if covering() { advance_page(); }
+        else if PARK_FRAMES.with(|f| f.get()) == 0 { parked_tick(); }
+    }
+    PRESENTED.fetch_max(seq, SeqCst);
+    let target = WAKE.load(SeqCst);
+    if target != 0 && seq >= target && WAKE.compare_exchange(target, 0, SeqCst, SeqCst).is_ok() {
+        unsafe { dispatch_async_f((&raw const _dispatch_main_q).cast(), target as *mut c_void, resume); }
+    }
+}
 thread_local! { static WATCHED: Cell<bool> = const { Cell::new(false) }; }
 #[link(name = "objc")]
 unsafe extern "C" { fn object_setClass(obj: *mut AnyObject, cls: *const AnyClass) -> *const AnyClass; }
@@ -86,7 +107,7 @@ fn presents_class(base: &'static AnyClass) -> Option<&'static AnyClass> {
                 // 掉帧（没上屏）时 `presentedTime` 是 0，不算。
                 let shown = RcBlock::new(move |d: *mut AnyObject| {
                     let t: f64 = unsafe { msg_send![d, presentedTime] };
-                    if t > 0. { PRESENTED.fetch_max(seq, std::sync::atomic::Ordering::Relaxed); }
+                    if t > 0. { presented(seq); }
                 });
                 unsafe { let _: () = msg_send![drawable, addPresentedHandler: &*shown]; }
             }
@@ -103,21 +124,26 @@ pub(super) fn next_drawable_number() -> u64 { REQUESTED.load(std::sync::atomic::
 pub(super) fn waiting_for_presentation(frame: u64) -> bool {
     let requested = REQUESTED.load(std::sync::atomic::Ordering::Relaxed);
     // 模拟器没有回调。真机的画布轮着用，再取出三块就不用继续等这块了。
-    requested > 0 && PRESENTED.load(std::sync::atomic::Ordering::Relaxed) < frame && requested < frame + 3
+    requested > 0 && PRESENTED.load(SeqCst) < frame && requested < frame + 3
 }
 // 拍快照以后：这一帧要等哪一块画布上屏（下面那页第一次连图片都画好的那一帧），和已经画了几帧（钩子装不上时按帧数等）。
 thread_local! { static TARGET: Cell<(Option<u64>, u32)> = const { Cell::new((None, 0)) }; }
 /// 下面那页已经真的在屏幕上了，可以挪开快照。每帧（`below_drawn`）调一次。图片没解码好的最多等 `wait`。
 fn below_on_screen(wait: Duration) -> bool {
     let waited = CAPTURED.with(|c| c.get()).elapsed();
-    if waited > PICTURE_WAIT { return true; }
-    let pics = waited > wait || pictures_ready();
+    if waited >= wait { WAKE.store(0, SeqCst); return true; }
     let (target, frames) = TARGET.with(|t| t.get());
-    if !presents_watched() { TARGET.with(|t| t.set((target, frames + 1))); return pics && frames + 1 >= 3; }
-    match target {
-        None => { if pics { TARGET.with(|t| t.set((Some(next_drawable_number()), frames))); } false }
-        Some(t) => !waiting_for_presentation(t),
-    }
+    if !presents_watched() { TARGET.with(|t| t.set((target, frames + 1))); return frames + 1 >= 3 && pictures_ready(); }
+    if target.is_none() && !pictures_ready() { return false; }
+    let frame = target.unwrap_or_else(|| {
+        let frame = next_drawable_number();
+        TARGET.with(|t| t.set((Some(frame), frames)));
+        WAKE.store(frame, SeqCst);
+        frame
+    });
+    if waiting_for_presentation(frame) { return false; }
+    WAKE.store(0, SeqCst);
+    true
 }
 thread_local! { static FRAME: Cell<Instant> = Cell::new(Instant::now()); }
 // 拍下旧页的时候。
@@ -163,8 +189,9 @@ pub fn overlay(metal: *mut AnyObject) -> *mut AnyObject {
 }
 /// 弹着确认框时，玻璃和系统菜单的按钮照旧画着（页面看上去没变），但不接触摸：整层关掉交互，触摸落回 GPUI 的遮罩上。
 pub fn set_inert(on: bool) {
+    thread_local! { static INERT: Cell<bool> = const { Cell::new(false) }; }
     let view = OVERLAY.with(|o| o.get());
-    if !view.is_null() { unsafe { let _: () = msg_send![view, setUserInteractionEnabled: !on]; } }
+    if !view.is_null() && INERT.with(|i| i.replace(on)) != on { unsafe { let _: () = msg_send![view, setUserInteractionEnabled: !on]; } }
 }
 fn pass_class() -> &'static AnyClass {
     static CLASS: std::sync::OnceLock<&'static AnyClass> = std::sync::OnceLock::new();
@@ -586,26 +613,37 @@ fn apply(progress: f32) {
 }
 /// 快照还原样盖着整屏（下面那页还没上屏、快照还没动）：状态栏先不换深浅（`ios::set_layout`）。
 pub fn covering() -> bool { page_pending() && BELOW.with(|b| b.get().0) < 2 || OUT.with(|o| o.borrow().is_some()) || PUSH.with(|p| p.borrow().is_some()) }
+/// 原生滑动只等 slide_until 的计时器。追手指和停稳后淡入的部分仍需逐帧更新。
+pub fn needs_raf() -> bool {
+    covering() || PARKED.with(|p| p.borrow().is_some()) || page_pending() && CATCH.with(|c| c.get().is_some()) || !held() && just_slid()
+}
 /// 每帧（换页那一层的 prepaint）调用：有快照在等，就数下面那一页画了几帧；画过一帧、又到了下一帧，就把记着的比例交给快照。
 pub fn below_drawn() {
     // 这一帧画了哪些卡片（换页那一层的 prepaint 在页面内容之后，卡片都已经报过了）。
-    let cards = CARDS.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    if !cards.is_empty() { LAST_CARDS.with(|l| *l.borrow_mut() = cards.clone()); }
+    let mut cards = CARDS.with(RefCell::take);
     ZOOM.with(|z| if let Some(z) = z.borrow_mut().as_mut() && z.card.is_none() {
         let (w, h) = screen();
         z.card = cards.iter().find(|(id, _)| *id == z.id).map(|(_, b)| CGRect::new(CGPoint::new(f64::from(b.origin.x), f64::from(b.origin.y)), CGSize::new(f64::from(b.size.width), f64::from(b.size.height))))
             // 卡片得在屏幕上（横排里滑出去了、列表滚走了就照常滑走）。
             .filter(|r| { let (cx, cy) = (r.origin.x + r.size.width / 2., r.origin.y + r.size.height / 2.); r.size.width > 20. && (0. ..w).contains(&cx) && (0. ..h).contains(&cy) });
     });
+    if !cards.is_empty() {
+        LAST_CARDS.with(|l| std::mem::swap(&mut *l.borrow_mut(), &mut cards));
+        cards.clear();
+    }
+    CARDS.with(|c| *c.borrow_mut() = cards);
     // 正在追手指：手指不动也每帧往前追。
     if PAGE_SHOT.with(|s| s.borrow().is_some()) && let Some((_, p)) = CATCH.with(|c| c.get()) { apply(p); }
+    advance_page();
+}
+fn advance_page() {
     if PUSH.with(|p| p.borrow().is_some()) {
         if below_on_screen(TAP_WAIT) && let Some(snap) = PUSH.with(|p| p.borrow_mut().take()) { push_anim(snap); }
         return;
     }
-    let waiting = OUT.with(|o| o.borrow().is_some()) || PAGE_SHOT.with(|s| s.borrow().is_some()) && BELOW.with(|b| b.get().0) < 2;
-    if !waiting { return; }
-    let ready = below_on_screen(if OUT.with(|o| o.borrow().is_some()) && !zooming() { TAP_WAIT } else { PICTURE_WAIT });
+    let leaving = OUT.with(|o| o.borrow().is_some());
+    if !leaving && (!page_pending() || BELOW.with(|b| b.get().0) >= 2) { return; }
+    let ready = below_on_screen(if leaving { TAP_WAIT } else { PICTURE_WAIT });
     // 点返回键（或早早松手）的那一次：等到知道了卡片在哪、下面那页也真的上屏了才走。
     if ready && let Some((snap, dim, from, v)) = OUT.with(|o| o.borrow_mut().take()) {
         match zoom_card() { Some(card) => zoom_out(snap, dim, card), None => { ZOOM.with(|z| z.borrow_mut().take()); slide_anim(snap, dim, from, v) } }
@@ -781,18 +819,21 @@ pub fn scrim_marker(alpha: f32) -> impl IntoElement {
 /// 拍下来往下滑出屏幕；遮罩没了就补一层原生的，淡掉。整页正在换的时候不管（旧页的快照里已经有它们）。
 pub fn settle() -> impl IntoElement {
     canvas(|_, _, _| {}, |_, _, _, _| {
-        let gone: Vec<Seen> = SHEETS.with(|s| {
+        let mut gone = SHEETS.with(|s| {
             let mut s = s.borrow_mut();
             let (last, now) = &mut *s;
-            let gone = last.iter().filter(|a| !now.iter().any(|b| b.key == a.key)).cloned().collect();
-            *last = std::mem::take(now);
-            gone
+            std::mem::swap(last, now);
+            now.retain(|a| !last.iter().any(|b| b.key == a.key));
+            std::mem::take(now)
         });
         let scrim = SCRIM.with(|c| { let (last, now) = c.get(); c.set((now, None)); last.filter(|_| now.is_none()) });
-        if !super::is_compact() || sliding() { return; }
-        // 后画的在上面：先插的会被后插的垫在下面，所以从上往下插，遮罩最后。
-        for g in gone.iter().rev() { sink(g.bounds); }
-        if let Some(alpha) = scrim { fade_scrim(alpha); }
+        if super::is_compact() && !sliding() {
+            // 后画的在上面：先插的会被后插的垫在下面，所以从上往下插，遮罩最后。
+            for g in gone.drain(..).rev() { sink(g.bounds); }
+            if let Some(alpha) = scrim { fade_scrim(alpha); }
+        }
+        gone.clear();
+        SHEETS.with(|s| s.borrow_mut().1 = gone);
     }).absolute().size_0()
 }
 
@@ -876,8 +917,8 @@ thread_local! { static LEAVING: RefCell<Option<String>> = const { RefCell::new(N
 thread_local! { static CARDS: RefCell<Vec<(String, Bounds<Pixels>)>> = const { RefCell::new(Vec::new()) }; }
 // 上一帧画了的卡片（点卡片时从这里找它在哪）。
 thread_local! { static LAST_CARDS: RefCell<Vec<(String, Bounds<Pixels>)>> = const { RefCell::new(Vec::new()) }; }
-// 点开时拍下的那张卡片的样子（卡片 id、位置、快照）：打开时从它放大，返回时飞回去的路上渐渐变回它。
-thread_local! { static FACE: RefCell<Option<(String, CGRect, Retained<AnyObject>)>> = const { RefCell::new(None) }; }
+// 点开时拍下的卡片位置和快照，放大时交给动画，结束就释放。
+thread_local! { static FACE: RefCell<Option<(CGRect, Retained<AnyObject>)>> = const { RefCell::new(None) }; }
 // 这次换页是从卡片放大打开。
 thread_local! { static OPENING: Cell<bool> = const { Cell::new(false) }; }
 // 点卡片那一刻的整屏（首页）：放大时垫在文档下面。打开文档不一定经过 `capture_page`。
@@ -900,23 +941,20 @@ pub fn from_card(id: &str) {
     let r = CGRect::new(CGPoint::new(f64::from(b.origin.x), f64::from(b.origin.y)), CGSize::new(f64::from(b.size.width), f64::from(b.size.height)));
     let (cx, cy) = (r.origin.x + r.size.width / 2., r.origin.y + r.size.height / 2.);
     if r.size.width < 20. || !(0. ..w).contains(&cx) || !(0. ..h).contains(&cy) { return; }
-    // 拍成一张真的图：Metal 视图的轻量快照（`snapshotView`）过一会儿再拿出来用就是空的，返回时要用的就是它。
+    // 只在放大时用这张快照；返回时直接淡到重新画好的卡片。
     // 按着缩小了（`press`）：就从缩小的样子开始放大。
     let r = at_pressed(r, super::press::scale_now(b));
     let Some(face) = bitmap(r) else { return };
     unsafe { let layer: *mut AnyObject = msg_send![&*face, layer]; let _: () = msg_send![layer, setCornerRadius: CARD_RADIUS]; let _: () = msg_send![layer, setCornerCurve: ns_string("continuous")]; }
-    FACE.with(|f| *f.borrow_mut() = Some((id.to_string(), r, face)));
+    FACE.with(|f| *f.borrow_mut() = Some((r, face)));
     let under: Option<Retained<AnyObject>> = metal().and_then(|m| unsafe { msg_send![m, snapshotViewAfterScreenUpdates: false] });
     if let Some(u) = &under { unsafe { let _: () = msg_send![&**u, setUserInteractionEnabled: false]; } }
-    // 先把首页的样子盖在 Metal 上面、马上提交：真机上文档的第一帧可能在 `open_zoom` 缩小、遮罩之前就上了屏，
-    // 整屏的文档闪一下（录屏 2026-11-21 07-01-53）。`open_zoom` 再把它挪到 Metal 下面垫着；
-    // 万一没换成页（比如被「先保存」拦下），过一会儿自己拿掉。
+    // 先盖住首页，和 open_zoom 的遮罩一起提交。没换成页（比如被「先保存」拦下）就自动拿掉。
     if let (Some(u), Some(metal), Some(sup)) = (&under, metal(), superview()) {
         unsafe {
             let frame: CGRect = msg_send![metal, frame];
             let _: () = msg_send![&**u, setFrame: frame];
             let _: () = msg_send![sup, insertSubview: &**u, aboveSubview: metal];
-            let _: () = msg_send![AnyClass::get(c"CATransaction").unwrap(), flush];
             let _: () = msg_send![&**u, performSelector: objc2::sel!(removeFromSuperview), withObject: std::ptr::null_mut::<AnyObject>(), afterDelay: 0.9f64];
         }
     }
@@ -932,7 +970,7 @@ pub fn from_card(id: &str) {
 pub fn opening() -> bool { OPENING.with(|o| o.get()) }
 pub fn open_zoom() -> bool {
     if !OPENING.with(|o| o.replace(false)) { return false; }
-    let Some(card) = FACE.with(|f| f.borrow().as_ref().map(|(_, r, _)| *r)) else { return false };
+    let Some(card) = FACE.with(|f| f.borrow().as_ref().map(|(r, _)| *r)) else { return false };
     let (Some(metal), Some(sup)) = (metal(), superview()) else { return false };
     let (w, h) = screen();
     if w <= 0. { return false; }
@@ -962,7 +1000,7 @@ pub fn open_zoom() -> bool {
         let _: () = msg_send![metal, setMaskView: &*mask];
         let _: () = msg_send![metal, setTransform: start];
         // 卡片的样子：放在原处，跟着一起放大到整屏的宽，很快淡掉。
-        let face = FACE.with(|f| f.borrow().as_ref().map(|(_, _, v)| v.clone()));
+        let face = FACE.with(|f| f.borrow_mut().take().map(|(_, v)| v));
         if let Some(face) = &face {
             let _: () = msg_send![&**face, removeFromSuperview];
             let _: () = msg_send![&**face, setTransform: scale(1.)];
@@ -1010,27 +1048,21 @@ fn zoom_card() -> Option<CGRect> { ZOOM.with(|z| z.borrow().as_ref().and_then(|z
 /// 放在卡片里的记号：每帧报一次卡片在哪。
 pub fn card_marker(id: &str) -> impl IntoElement {
     let id = id.to_string();
-    canvas(move |b, _, _| CARDS.with(|c| c.borrow_mut().push((id.clone(), b))), |_, _, _, _| {}).absolute().inset_0()
+    canvas(move |b, _, _| CARDS.with(|c| c.borrow_mut().push((id, b))), |_, _, _, _| {}).absolute().inset_0()
 }
 
-/// 屏幕上 `r` 那一块拍成一张图，装在一个图片视图里（位置就是 `r`）。
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Insets { top: f64, left: f64, bottom: f64, right: f64 }
+unsafe impl objc2::Encode for Insets { const ENCODING: Encoding = Encoding::Struct("UIEdgeInsets", &[const { Encoding::Double }; 4]); }
+
+/// 直接取 Metal 视图的卡片区域，不把整窗和玻璃画进位图。
 fn bitmap(r: CGRect) -> Option<Retained<AnyObject>> {
     let metal = metal()?;
     unsafe {
-        let window: *mut AnyObject = msg_send![metal, window];
-        if window.is_null() { return None; }
-        let bounds: CGRect = msg_send![window, bounds];
-        let at: CGRect = msg_send![metal, convertRect: r, toView: window];
-        let format: *mut AnyObject = msg_send![AnyClass::get(c"UIGraphicsImageRendererFormat").unwrap(), preferredFormat];
-        let renderer: *mut AnyObject = msg_send![AnyClass::get(c"UIGraphicsImageRenderer").unwrap(), alloc];
-        let renderer: *mut AnyObject = msg_send![renderer, initWithSize: r.size, format: format];
-        let draw = CGRect::new(CGPoint::new(-at.origin.x, -at.origin.y), bounds.size);
-        let actions = RcBlock::new(move |_ctx: *mut AnyObject| { let _: bool = msg_send![window, drawViewHierarchyInRect: draw, afterScreenUpdates: false]; });
-        let image: *mut AnyObject = msg_send![renderer, imageWithActions: &*actions];
-        let _: () = msg_send![renderer, release];
-        if image.is_null() { return None; }
-        let view: Retained<AnyObject> = msg_send![AnyClass::get(c"UIImageView").unwrap(), new];
-        let _: () = msg_send![&*view, setImage: image];
+        let zero = Insets { top: 0., left: 0., bottom: 0., right: 0. };
+        let view: Option<Retained<AnyObject>> = msg_send![metal, resizableSnapshotViewFromRect: r, afterScreenUpdates: false, withCapInsets: zero];
+        let view = view?;
         let _: () = msg_send![&*view, setFrame: r];
         let _: () = msg_send![&*view, setClipsToBounds: true];
         let _: () = msg_send![&*view, setUserInteractionEnabled: false];
@@ -1117,7 +1149,8 @@ fn zoom_out(snap: Retained<AnyObject>, dim: Option<Retained<AnyObject>>, card: C
             ZOOM.with(|z| z.borrow_mut().take());
             LANDED.with(|l| l.set(true));
             super::menu::dispatch(|_, _, cx| cx.notify());
-            let fade = RcBlock::new(move || { let _: () = msg_send![v as *mut AnyObject, setAlpha: 0f64]; });
+            let fading = snap.clone();
+            let fade = RcBlock::new(move || { let _: () = msg_send![&*fading, setAlpha: 0f64]; });
             let none: Option<&block2::Block<dyn Fn(objc2::runtime::Bool)>> = None;
             // 先等一帧，让卡片真的画出来再开始淡。
             let _: () = msg_send![AnyClass::get(c"UIView").unwrap(), animateWithDuration: DUR * 0.5, delay: 0.02f64, options: 0usize, animations: &*fade, completion: none];

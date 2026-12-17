@@ -244,7 +244,7 @@ pub(crate) unsafe fn picture_sized(key: &SharedString, bytes: &[u8], side: f64) 
 /// 上下文菜单、选择器都跟应用走，不跟系统。「跟随系统」时不压。
 fn follow_appearance(window: &Window) {
     thread_local! { static STYLE: Cell<Option<isize>> = const { Cell::new(None) }; }
-    let style = match crate::settings::prefs().appearance.as_str() { "light" => 1isize, "dark" => 2, _ => 0 };
+    let style = crate::settings::with_prefs(|p| match p.appearance.as_str() { "light" => 1isize, "dark" => 2, _ => 0 });
     if STYLE.with(|s| s.get()) == Some(style) { return; }
     let Ok(handle) = HasWindowHandle::window_handle(window) else { return; };
     let RawWindowHandle::UiKit(handle) = handle.as_raw() else { return; };
@@ -259,8 +259,9 @@ fn follow_appearance(window: &Window) {
 /// 设置 › 外观 › 界面强调色也压在窗口上：系统画的开关、菜单里的勾、提示框的按钮都换成同一个颜色。
 fn follow_accent(window: &Window) {
     thread_local! { static TINT: RefCell<Option<String>> = const { RefCell::new(None) }; }
-    let key = crate::settings::prefs().accent;
-    if TINT.with(|t| t.borrow().as_deref() == Some(key.as_str())) { return; }
+    let unchanged = crate::settings::with_prefs(|p| TINT.with(|t| t.borrow().as_deref() == Some(p.accent.as_str())));
+    if unchanged { return; }
+    let key = crate::settings::with_prefs(|p| p.accent.clone());
     let Ok(handle) = HasWindowHandle::window_handle(window) else { return; };
     let RawWindowHandle::UiKit(handle) = handle.as_raw() else { return; };
     unsafe {
@@ -275,8 +276,17 @@ fn follow_accent(window: &Window) {
 
 // ---- 长按出的上下文菜单
 
-/// 长按能出菜单的一块：它这一帧在哪、菜单是给谁的、标题、圆角（浮起的预览按它剪）、菜单项。
-struct Region { bounds: Bounds<Pixels>, target: SharedString, title: SharedString, radius: f32, items: Vec<Item> }
+/// 卡片/行上下文菜单的轻量描述：每帧只记录标量信息，真正触发长按时才构造 `Vec<Item>`。
+#[derive(Clone)]
+pub enum ContextSpec {
+    Static { title: SharedString, items: Vec<Item> },
+    Doc { title: SharedString, pinned: bool, starred: bool },
+    Folder { child_count: usize, sort_index: usize },
+    Trash { title: SharedString },
+}
+
+/// 长按能出菜单的一块：它这一帧在哪、菜单是给谁的、圆角（浮起的预览按它剪）、菜单描述。
+struct Region { bounds: Bounds<Pixels>, target: SharedString, radius: f32, spec: ContextSpec }
 thread_local! { static REGIONS: RefCell<Vec<Region>> = const { RefCell::new(Vec::new()) }; }
 thread_local! { static CONTEXT: Cell<*mut AnyObject> = const { Cell::new(std::ptr::null_mut()) }; }
 // 这一次的菜单是给谁的（文档或文件夹的 id），和它浮起时的位置、圆角。
@@ -298,13 +308,17 @@ impl Drop for ContextCover {
 /// 放在卡片或行里的占位：长按这一块弹出系统的上下文菜单（卡片浮起、其余压暗），菜单项被点后
 /// `ios::menu_action` 用 `context_target` 知道是对谁。每帧（prepaint）报一次位置，被滚到可见范围外的部分不算。
 pub fn context(target: impl Into<SharedString>, title: impl Into<SharedString>, radius: f32, items: Vec<Item>) -> impl IntoElement {
-    let (target, title) = (target.into(), title.into());
+    context_lazy(target, radius, ContextSpec::Static { title: title.into(), items })
+}
+/// 同 `context`，但每帧不分配 `Vec<Item>`，只在真正长按弹出菜单时才按 `ContextSpec` 构造菜单项。
+pub fn context_lazy(target: impl Into<SharedString>, radius: f32, spec: ContextSpec) -> impl IntoElement {
+    let target = target.into();
     canvas(move |bounds, window, _| {
         if !ALLOWED.with(|a| a.get()) || FIND_ONLY.with(|f| f.get()) { return; }
         let bounds = bounds.intersect(&window.content_mask().bounds);
         if bounds.size.width <= px(1.) || bounds.size.height <= px(1.) { return; }
         install(window);
-        REGIONS.with(|r| r.borrow_mut().push(Region { bounds, target, title, radius, items }));
+        REGIONS.with(|r| r.borrow_mut().push(Region { bounds, target, radius, spec }));
     }, |_, _, _, _| {}).absolute().inset_0()
 }
 /// 页面上的东西这一帧接不接触摸（开着面板、搜索页时不接）。
@@ -344,8 +358,9 @@ define_class!(
         fn configuration(&self, _interaction: *mut AnyObject, at: CGPoint) -> *mut AnyObject {
             let at = point(px(at.x as f32), px(at.y as f32));
             // 后报的画在上面。
-            let hit = REGIONS.with(|r| r.borrow().iter().rev().find(|g| g.bounds.contains(&at)).map(|g| (g.target.clone(), g.title.clone(), g.bounds, g.radius, g.items.clone())));
-            let Some((target, title, bounds, radius, items)) = hit else { return std::ptr::null_mut(); };
+            let hit = REGIONS.with(|r| r.borrow().iter().rev().find(|g| g.bounds.contains(&at)).map(|g| (g.target.clone(), g.bounds, g.radius, g.spec.clone())));
+            let Some((target, bounds, radius, spec)) = hit else { return std::ptr::null_mut(); };
+            let (title, items) = super::build_context_menu(spec);
             CONTEXT_FOR.with(|c| *c.borrow_mut() = Some((target, bounds, radius)));
             // 趁它还原样在屏幕上拍两张（浮起用一张，落回后盖原处用一张）。原处等浮起的那张真出来了再空出来（`highlight`）。
             let snaps = super::shot::snapshot(bounds).zip(super::shot::snapshot(bounds));

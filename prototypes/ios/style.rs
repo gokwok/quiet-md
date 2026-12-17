@@ -151,9 +151,11 @@ pub fn of(w: &Workspace) -> Option<DocStyle> {
 /// 跟手返回一开始就换了页，主页不能带着文档的样式画。
 pub fn begin(w: &Workspace) {
     // 助手也要知道这一帧画的是哪篇文档（它的预览和底部玻璃只在发起它的那篇里出）。
-    super::assist::frame(if w.view == View::Doc { w.current.clone() } else { None });
-    let style = of(w);
-    let scale = if w.view == View::Doc { w.current.as_ref().and_then(|id| w.entries.iter().find(|e| &e.id == id)).map_or(0, |e| size_percent(e.meta.text_size)) } else { 0 };
+    let doc_id = if w.view == View::Doc { w.current.as_deref() } else { None };
+    super::assist::frame(doc_id.map(str::to_string));
+    let entry = doc_id.and_then(|id| w.entries.iter().find(|e| e.id == id));
+    let style = entry.and_then(|e| e.meta.style.clone());
+    let scale = entry.map_or(0, |e| size_percent(e.meta.text_size));
     FACTOR.with(|f| f.set(if scale == 0 { 1. } else { scale as f32 / 100. }));
     let mut over = crate::themes::Over { scale, ..Default::default() };
     if let Some(s) = style.as_ref() {
@@ -364,8 +366,23 @@ fn recipe(name: &str) -> Option<Recipe> {
 
 fn cache_dir() -> std::path::PathBuf { std::env::temp_dir().join("quiet-md-backdrops") }
 
-/// 背景图片的文件：内置的（`builtin:<名字>`，没画过就现画）或文档库里的文件。
+/// 背景图片的文件：内置的（`builtin:<名字>`，没画过就现画）或文档库里的文件。内存缓存已存在的路径，避免每帧 stat。
 pub fn image_path(src: &str) -> Option<String> {
+    thread_local! { static CACHE: RefCell<std::collections::HashMap<(std::path::PathBuf, String), String>> = RefCell::new(std::collections::HashMap::new()); }
+    let root = if src.starts_with("file:") { crate::store::Store::root_dir() } else { std::path::PathBuf::new() };
+    if let Some(hit) = CACHE.with(|c| c.borrow().get(&(root.clone(), src.to_string())).cloned()) {
+        return Some(hit);
+    }
+    let resolved = image_path_uncached(src)?;
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 256 { c.clear(); }
+        c.insert((root, src.to_string()), resolved.clone());
+    });
+    Some(resolved)
+}
+
+fn image_path_uncached(src: &str) -> Option<String> {
     // 自己挑的照片：文件在文档库的 backdrops 目录里，索引里只记文件名（iOS 上沙盒的路径每次安装都变）。
     if let Some(file) = src.strip_prefix("file:") { let path = photos_dir().join(file); return path.exists().then(|| path.to_string_lossy().to_string()); }
     let name = src.strip_prefix("builtin:")?;
@@ -458,8 +475,10 @@ fn sampled_top(path: &str) -> Option<Hsla> {
     })
 }
 
-/// 高斯模糊的缓存保留原画幅。关闭模糊就直接显示原图。
+/// 高斯模糊的缓存保留原画幅。关闭模糊就直接显示原图。内存缓存已生成路径，避免每帧 stat。
 pub(super) fn blurred(path: &str) -> Option<String> {
+    thread_local! { static BLUR_CACHE: RefCell<std::collections::HashMap<String, String>> = RefCell::new(std::collections::HashMap::new()); }
+    if let Some(hit) = BLUR_CACHE.with(|c| c.borrow().get(path).cloned()) { return Some(hit); }
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     path.hash(&mut hasher);
@@ -475,7 +494,13 @@ pub(super) fn blurred(path: &str) -> Option<String> {
             return None;
         }
     }
-    Some(out.to_string_lossy().to_string())
+    let result = out.to_string_lossy().to_string();
+    BLUR_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 128 { c.clear(); }
+        c.insert(path.to_string(), result.clone());
+    });
+    Some(result)
 }
 
 /// 自己挑的背景照片放的地方。

@@ -244,9 +244,9 @@ pub fn page(main: AnyElement, view: View, folder: Option<(&str, usize)>, sub_dep
     // 拍了快照却不是返回（或者没换成页，比如被「先保存」拦下了）：拿掉。
     if shot::page_pending() && !matches!(motion, Motion::Follow | Motion::Return) { shot::drop_page(); }
     let page = div().flex_1().min_w_0().h_full().flex().relative().child(main)
-        // 旧页滑走的这段时间里一直出帧：只属于这一页的玻璃要等它走完才露面。
+        // 等待新页上屏或快照停泊时逐帧推进；Core Animation 滑起来后不再每帧空转重绘静态 GPUI 界面。
         .child(canvas(
-            |_, window, _| { shot::below_drawn(); let parked = shot::parked_tick(); if parked || shot::sliding() { window.request_animation_frame() } },
+            |_, window, _| { shot::below_drawn(); let parked = shot::parked_tick(); if parked || shot::needs_raf() { window.request_animation_frame() } },
             |_, _, window, _| { menu::finish_frame(window); press::finish_frame(); video::finish_frame(); },
         ).absolute().size_0());
     if !is_compact() || epoch == 0 { return page.into_any_element(); }
@@ -411,6 +411,7 @@ pub fn document_thumb(seen: &std::cell::Cell<Option<(Pixels, Option<std::time::I
 fn paint_thumb(seen: &std::cell::Cell<Option<(Pixels, Option<std::time::Instant>)>>, bounds: Bounds<Pixels>, offset: Pixels, progress: f32, visible: f32, top: f32, bottom: f32, window: &mut Window) {
     const HOLD: f32 = 0.7;
     const FADE: f32 = 0.25;
+    thread_local! { static WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
     let moved = match seen.get() {
         Some((last, at)) => if last != offset { Some(std::time::Instant::now()) } else { at },
         None => None,
@@ -419,7 +420,24 @@ fn paint_thumb(seen: &std::cell::Cell<Option<(Pixels, Option<std::time::Instant>
     let (Some(at), view) = (moved, bounds.size.height) else { return };
     let t = at.elapsed().as_secs_f32();
     if t >= HOLD + FADE || visible >= 1. { return; }
-    window.request_animation_frame();
+    // HOLD 静止期间 alpha 恒为 1，不空转 120Hz 重绘整窗；挂单次定时器到点再唤醒进入淡出期。
+    if t < HOLD {
+        if !WAITING.with(|w| w.replace(true)) {
+            let wait = Duration::from_secs_f32((HOLD - t).max(0.016));
+            menu::dispatch(move |_, window, cx| {
+                let handle = window.window_handle();
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = cx.update_window(handle, |_, window, _| {
+                        WAITING.with(|w| w.set(false));
+                        window.refresh();
+                    });
+                }).detach();
+            });
+        }
+    } else {
+        window.request_animation_frame();
+    }
     let track = (view - px(top + bottom + 8.)).max(px(1.));
     let h = (track * visible).max(px(36.)).min(track);
     let y = bounds.top() + px(top + 4.) + (track - h) * progress.clamp(0., 1.);
@@ -770,64 +788,78 @@ pub fn clean_empty_paragraphs(w: &mut Workspace, window: &mut Window, cx: &mut C
 }
 
 /// 长按卡片、行出的系统上下文菜单：项、顺序和文案照桌面右键菜单（`render_row_menu`、`folder_row_menu`）。
-/// 「本地文件」不在这里（仍是动作面板），也就不放占位。
+/// 「本地文件」不在这里（仍是动作面板），也就不放占位。每帧只登记轻量 `ContextSpec`，真正触发长按时才构造菜单项。
 pub fn row_context(w: &Workspace, id: &str, radius: f32) -> Option<AnyElement> { row_context_at(w, id, id, radius) }
+/// 同上，直接传已知 `&Entry` 和文件夹子项数，彻底消灭每帧 O(N²) 查找。
+pub fn row_context_entry(w: &Workspace, e: &crate::store::Entry, key: &str, child_count: usize, radius: f32) -> Option<AnyElement> {
+    if !floating() { return None; }
+    if w.view == View::Trash {
+        return trash_context_r(&e.id, crate::settings::display_title(&e.title).into(), radius);
+    }
+    let mark = press::mark(SharedString::from(key.to_string()), if e.meta.folder.is_some() && radius == FOLDER_CARD_R { 8. } else { 0. });
+    if e.meta.folder.is_some() {
+        let sort_index = w.sort_choices().into_iter().position(|(_, checked)| checked).unwrap_or(0);
+        return Some(div().absolute().inset_0().child(menu::context_lazy(SharedString::from(key.to_string()), radius, menu::ContextSpec::Folder { child_count, sort_index })).child(mark).into_any_element());
+    }
+    if e.meta.local() { return Some(mark.into_any_element()); }
+    let title: SharedString = crate::settings::display_title(&e.title).into();
+    Some(div().absolute().inset_0().child(menu::context_lazy(SharedString::from(key.to_string()), radius, menu::ContextSpec::Doc { title, pinned: e.meta.pinned, starred: e.meta.starred > 0 })).child(mark).into_any_element())
+}
 /// 同上，长按的这一处用 `key`（「id#位置」）区分：同一篇文档出现在别处的那一块不会跟着藏起来。
 pub fn row_context_at(w: &Workspace, id: &str, key: &str, radius: f32) -> Option<AnyElement> {
     if !floating() { return None; }
     // 「最近删除」的卡片：恢复、彻底删除。点了不打开，没有点触。
     if w.view == View::Trash {
-        let title = hub::trash_entries(w).into_iter().find(|e| e.id == id).map(|e| crate::settings::display_title(&e.title))?;
+        let title = w.trash.iter().find(|e| e.id == id).map(|e| crate::settings::display_title(&e.title))
+            .or_else(|| hub::trash_title(w, id))?;
         return trash_context_r(id, title.into(), radius);
     }
+    let e = w.entries.iter().find(|e| e.id == id)?;
+    let child_count = if e.meta.folder.is_some() { w.entries.iter().filter(|c| c.meta.parent.as_deref() == Some(id)).count() } else { 0 };
+    row_context_entry(w, e, key, child_count, radius)
+}
+/// 真正触发长按上下文菜单时才按 `ContextSpec` 构造标题和 `Vec<menu::Item>`。
+pub(super) fn build_context_menu(spec: menu::ContextSpec) -> (SharedString, Vec<menu::Item>) {
     use crate::settings::{text, tr};
     use menu::Item;
-    let e = w.entries.iter().find(|e| e.id == id)?;
-    let title = crate::settings::display_title(&e.title);
-    // 按住缩小一点（`press`）。文件夹卡片的影子和前片画到格子外面。
-    let mark = press::mark(SharedString::from(key.to_string()), if e.meta.folder.is_some() && radius == FOLDER_CARD_R { 8. } else { 0. });
-    let items = if e.meta.folder.is_some() {
-        // 照 Craft（IMG_9173–9175）：没有标题；编辑… / 排序方式（下面一行是当前的排法，点开就地选）/ 移动到…、
-        // 把里面的东西导出为 Markdown / 删除。排法和文件夹页「…」里的是同一个。
-        // Craft 的「复制为 › 深层链接」我们还没有（没有 App 的链接），不放。
-        let sorts = w.sort_choices();
-        // 照 Craft 的顺序和短名字：手动、名称、上次浏览、创建日期、更新日期（`sort_choices` 的顺序是 手动、上次浏览、更新、创建、名称）。
-        let order: [(usize, &'static str, &'static str); 5] = [
-            (0, "ctx-sort-0", tr("手动", "Manual")), (4, "ctx-sort-4", tr("名称", "Name")), (1, "ctx-sort-1", tr("上次浏览", "Last Viewed")),
-            (3, "ctx-sort-3", tr("创建日期", "Date Created")), (2, "ctx-sort-2", tr("更新日期", "Date Modified")),
-        ];
-        let current = order.iter().find(|o| sorts.get(o.0).is_some_and(|s| s.1)).map_or("", |o| o.2);
-        let sort_items = order.iter().map(|&(i, id, name)| Item::new(id, name, "", 0).checked(sorts.get(i).is_some_and(|s| s.1))).collect();
-        let n = w.entries.iter().filter(|c| c.meta.parent.as_deref() == Some(id)).count();
-        let export = if n == 1 { tr("将 1 个项目导出为", "Export 1 Item As").to_string() } else { crate::localized_format!("将 {} 个项目导出为", "Export {} Items As", n) };
-        let mut items = vec![
-            Item::new("ctx-edit-folder", tr("编辑…", "Edit…"), "character.cursor.ibeam", 0),
-            Item::new("", tr("排序方式", "Sort By"), "arrow.up.arrow.down", 1).sub(current).kids(sort_items),
-            Item::new("ctx-move", tr("移动到…", "Move to…"), "arrowshape.turn.up.right.fill", 2),
-        ];
-        if n > 0 { items.push(Item::new("", export, "square.and.arrow.up", 2).kids(vec![Item::new("ctx-export-md", "Markdown", "", 0)])); }
-        items.push(Item::new("ctx-delete", tr("删除", "Delete"), "trash", 3).danger());
-        items
-    } else if e.meta.local() {
-        return Some(mark.into_any_element());
-    } else {
-        let (pinned, starred) = (e.meta.pinned, e.meta.starred > 0);
-        let mut download = vec![];
-        if crate::printing::SUPPORTED { download.push(Item::new("ctx-pdf", "PDF", "", 0)); }
-        download.push(Item::new("ctx-md", "Markdown", "", 0));
-        vec![
-            Item::new("ctx-copy", text("创建副本"), "plus.square.on.square", 0),
-            Item::new("ctx-move", text("移动到"), "folder", 0),
-            Item::new("ctx-pin", if pinned { text("从“置顶”移除") } else { text("添加到“置顶”") }, if pinned { "pin.slash" } else { "pin" }, 0),
-            Item::new("ctx-star", if starred { text("取消收藏") } else { tr("收藏", "Add to favorites") }, if starred { "star.slash" } else { "star" }, 0),
-            Item::new("", text("下载"), "square.and.arrow.up", 1).kids(download),
-            Item::new("ctx-rename", text("重命名"), "pencil", 1),
-            Item::new("ctx-delete", text("删除"), "trash", 2).danger(),
-        ]
-    };
-    // 文件夹的菜单照 Craft 不带标题。
-    let title = if e.meta.folder.is_some() { String::new() } else { title };
-    Some(div().absolute().inset_0().child(menu::context(SharedString::from(key.to_string()), title, radius, items)).child(mark).into_any_element())
+    match spec {
+        menu::ContextSpec::Static { title, items } => (title, items),
+        menu::ContextSpec::Trash { title } => (title, vec![
+            Item::new("ctx-restore", text("恢复"), "arrow.uturn.backward", 0),
+            Item::new("ctx-purge", text("彻底删除"), "trash", 0).danger(),
+        ]),
+        menu::ContextSpec::Folder { child_count: n, sort_index } => {
+            let order: [(usize, &'static str, &'static str); 5] = [
+                (0, "ctx-sort-0", tr("手动", "Manual")), (4, "ctx-sort-4", tr("名称", "Name")), (1, "ctx-sort-1", tr("上次浏览", "Last Viewed")),
+                (3, "ctx-sort-3", tr("创建日期", "Date Created")), (2, "ctx-sort-2", tr("更新日期", "Date Modified")),
+            ];
+            let current = order.iter().find(|o| o.0 == sort_index).map_or("", |o| o.2);
+            let sort_items = order.iter().map(|&(i, id, name)| Item::new(id, name, "", 0).checked(i == sort_index)).collect();
+            let export = if n == 1 { tr("将 1 个项目导出为", "Export 1 Item As").to_string() } else { crate::localized_format!("将 {} 个项目导出为", "Export {} Items As", n) };
+            let mut items = vec![
+                Item::new("ctx-edit-folder", tr("编辑…", "Edit…"), "character.cursor.ibeam", 0),
+                Item::new("", tr("排序方式", "Sort By"), "arrow.up.arrow.down", 1).sub(current).kids(sort_items),
+                Item::new("ctx-move", tr("移动到…", "Move to…"), "arrowshape.turn.up.right.fill", 2),
+            ];
+            if n > 0 { items.push(Item::new("", export, "square.and.arrow.up", 2).kids(vec![Item::new("ctx-export-md", "Markdown", "", 0)])); }
+            items.push(Item::new("ctx-delete", tr("删除", "Delete"), "trash", 3).danger());
+            (SharedString::default(), items)
+        }
+        menu::ContextSpec::Doc { title, pinned, starred } => {
+            let mut download = vec![];
+            if crate::printing::SUPPORTED { download.push(Item::new("ctx-pdf", "PDF", "", 0)); }
+            download.push(Item::new("ctx-md", "Markdown", "", 0));
+            (title, vec![
+                Item::new("ctx-copy", text("创建副本"), "plus.square.on.square", 0),
+                Item::new("ctx-move", text("移动到"), "folder", 0),
+                Item::new("ctx-pin", if pinned { text("从“置顶”移除") } else { text("添加到“置顶”") }, if pinned { "pin.slash" } else { "pin" }, 0),
+                Item::new("ctx-star", if starred { text("取消收藏") } else { tr("收藏", "Add to favorites") }, if starred { "star.slash" } else { "star" }, 0),
+                Item::new("", text("下载"), "square.and.arrow.up", 1).kids(download),
+                Item::new("ctx-rename", text("重命名"), "pencil", 1),
+                Item::new("ctx-delete", text("删除"), "trash", 2).danger(),
+            ])
+        }
+    }
 }
 /// `render_folder_card` 报的圆角。
 const FOLDER_CARD_R: f32 = 10.;
@@ -836,12 +868,7 @@ pub fn trash_context(id: &str, title: SharedString) -> Option<AnyElement> { tras
 /// 同上，浮起来的那块圆角是 `radius`（「最近删除」的卡片是 20）。
 pub fn trash_context_r(id: &str, title: SharedString, radius: f32) -> Option<AnyElement> {
     if !floating() { return None; }
-    use crate::settings::text;
-    let items = vec![
-        menu::Item::new("ctx-restore", text("恢复"), "arrow.uturn.backward", 0),
-        menu::Item::new("ctx-purge", text("彻底删除"), "trash", 0).danger(),
-    ];
-    Some(menu::context(SharedString::from(id.to_string()), title, radius, items).into_any_element())
+    Some(menu::context_lazy(SharedString::from(id.to_string()), radius, menu::ContextSpec::Trash { title }).into_any_element())
 }
 
 /// 块动作栏剪掉 / 删掉了 `n` 块：这时正文没有焦点、键盘条（带撤销）不在，顶上一条提示带「撤销」。
@@ -1180,7 +1207,8 @@ pub fn long_press_layer() -> impl IntoElement {
             });
         });
         // TRACE-TOUCH（临时）：看按下落在哪。
-        if std::env::var_os("QUIET_MD_IOS_TRACE").is_some() {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE.get_or_init(|| std::env::var_os("QUIET_MD_IOS_TRACE").is_some()) {
             window.on_mouse_event(|ev: &MouseDownEvent, phase, _, _| if phase == DispatchPhase::Capture { eprintln!("TRACE down {:?} {:?}", ev.button, ev.position); });
             window.on_mouse_event(|ev: &MouseUpEvent, phase, _, _| if phase == DispatchPhase::Capture { eprintln!("TRACE up {:?} {:?}", ev.button, ev.position); });
         }
@@ -1257,7 +1285,6 @@ pub fn back(w: &mut Workspace, ev: &BackGestureEvent, window: &mut Window, cx: &
         BackGesturePhase::Progressed if following => {
             GESTURE.with(|g| g.set(Some(ev.progress)));
             shot::follow(ev.progress);
-            cx.notify();
             return;
         }
         BackGesturePhase::Progressed => {
