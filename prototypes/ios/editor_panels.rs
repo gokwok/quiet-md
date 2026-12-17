@@ -60,12 +60,27 @@ impl Editor {
         p.page("language",window,cx,None)
     }
 
-    fn document_header(&self, panel: &mut Surface, active: usize) {
+    fn document_header(&self, panel: &mut Surface, active: usize, editor: EntityId) {
         let title = crate::settings::display_title(&self.core.doc.title.text);
         let close = panel.button(tr("关闭","Close"),"xmark",|e,w,cx| {
             if e.find.is_some() { e.close_find(w,cx); } e.cat_pinned = false; cx.notify();
         });
-        panel.document_title(&title,&crate::localized_format!("在 {} 中","In {}",self.space_label),close,mini_page(&self.core.doc,30.));
+        // 目录和查找共用同一张缩略图。标题、图标和主题能在正文版本不变时单独改。
+        use std::hash::{Hash, Hasher};
+        type Key = (EntityId, u64, u64, u32, u64);
+        thread_local! { static MINI: std::cell::RefCell<Option<(Key, serde_json::Value)>> = const { std::cell::RefCell::new(None) }; }
+        let mut stamp = rustc_hash::FxHasher::default();
+        let doc = &self.core.doc;
+        (&title, &doc.icon, doc.cover.as_ref().map(|c| &c.src)).hash(&mut stamp);
+        let w = 30f32;
+        let key = (editor, self.core.generation, stamp.finish(), w.to_bits(), crate::themes::generation());
+        let thumb = MINI.with(|m| {
+            if let Some((k, v)) = m.borrow().as_ref() && *k == key { return v.clone(); }
+            let v = mini_page(doc,w);
+            *m.borrow_mut() = Some((key, v.clone()));
+            v
+        });
+        panel.document_title(&title,&crate::localized_format!("在 {} 中","In {}",self.space_label),close,thumb);
         let mut tabs = vec![];
         for (i,(name,symbol)) in [("目录","list.bullet"),("任务","checkmark.circle"),("附件","paperclip"),("查找","doc.text.magnifyingglass")].into_iter().enumerate() {
             let mut tab = panel.button(text(name),symbol,move |e,w,cx| {
@@ -79,7 +94,7 @@ impl Editor {
 
     pub(super) fn phone_find(&self, replace: bool, n: usize, _counter: &str, window: &Window, cx: &Context<Self>) -> AnyElement {
         let mut p = Surface::new();
-        self.document_header(&mut p,3);
+        self.document_header(&mut p,3,cx.entity_id());
         let mut modes = vec![];
         for (label,to) in [("查找",false),("查找和替换",true)] {
             let mut item = p.button(text(label),"",move |ed,_,cx| if let Some(f) = &mut ed.find { f.replace = to; cx.notify(); });
@@ -145,7 +160,7 @@ impl Editor {
 
     pub(super) fn phone_catalogue(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let mut p = Surface::new(); let tab = self.phone_tab;
-        self.document_header(&mut p,tab);
+        self.document_header(&mut p,tab,cx.entity_id());
         p.caption(text(match tab { 1 => "任务",2 => "附件",_ => "目录" })); p.list();
         let empty = |p: &mut Surface, title: &str, symbol: &str| p.push(serde_json::json!({"empty":title,"symbol":symbol}));
         if tab == 0 {
@@ -282,15 +297,16 @@ pub(super) fn mini_page(doc: &crate::model::Document, w: f32) -> serde_json::Val
         let ph = (w - pad_x * 2.) / 1.75;
         let mut r = rect(pad_x, y, w - pad_x * 2., ph, 1., 1.5); r["img"] = path.to_string_lossy().into_owned().into(); out.push(r); used = y - pad_top + ph;
     }
-    fn walk(blocks: &[crate::model::Block], depth: usize, out: &mut Vec<(usize, crate::model::Block)>) {
-        for b in blocks { out.push((depth, crate::model::Block { children: vec![], ..b.clone() })); if !b.folded && !matches!(b.kind, BlockKind::Table(_)) { walk(&b.children, depth + 1, out); } }
-    }
-    let mut flat = vec![]; walk(&doc.blocks, 0, &mut flat);
+    // 借用每层的迭代器，纸边以下的块不用再遍历。
+    let mut stack = vec![doc.blocks.iter()];
     let gap = unit * 1.6;
-    for (depth, b) in &flat {
+    while let Some(level) = stack.last_mut() {
+        let Some(b) = level.next() else { stack.pop(); continue };
+        let depth = stack.len() - 1;
+        if !b.children.is_empty() && !b.folded && !matches!(b.kind, BlockKind::Table(_)) { stack.push(b.children.iter()); }
         if matches!(b.kind, BlockKind::Grid | BlockKind::Column { .. } | BlockKind::SubPageList) { continue; }
         let Some(y) = slot(&mut used, gap) else { break };
-        let indent = (*depth as f32 * unit * 2.).min(w * 0.3);
+        let indent = (depth as f32 * unit * 2.).min(w * 0.3);
         let (x, full) = (pad_x + indent, w - pad_x * 2. - indent);
         let text = b.text.text.as_str();
         let tall = match &b.kind {

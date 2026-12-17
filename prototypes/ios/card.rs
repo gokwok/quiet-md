@@ -25,7 +25,8 @@ pub const COLORS: [(&str, &str, &str); 6] = [("red", "红色", "Red"), ("orange"
 #[derive(Default)]
 pub struct Draft { pub name: String, pub note: String, pub icon: Option<String>, pub color: Option<String> }
 
-struct Card { view: *mut AnyObject, name: *mut AnyObject, note: *mut AnyObject, icon: *mut AnyObject, color: *mut AnyObject, create: *mut AnyObject, frame: Bounds<Pixels>, dark: Option<bool>, shown: bool }
+struct Selection { icon: Option<String>, color: Option<&'static str>, dark: bool, english: bool }
+struct Card { selection: Option<Selection>, view: *mut AnyObject, name: *mut AnyObject, note: *mut AnyObject, icon: *mut AnyObject, color: *mut AnyObject, create: *mut AnyObject, frame: Bounds<Pixels>, dark: Option<bool>, shown: bool }
 thread_local! { static CARD: RefCell<Option<Card>> = const { RefCell::new(None) }; }
 thread_local! { static PICKED: RefCell<(Option<String>, Option<&'static str>)> = const { RefCell::new((None, None)) }; }
 thread_local! { static SEEN: Cell<bool> = const { Cell::new(false) }; }
@@ -209,7 +210,7 @@ unsafe fn build(parent: *mut AnyObject) -> Option<Card> {
         on(note, 1 << 13, submit);
         on(create, 64, submit);
         let _: () = msg_send![parent, addSubview: view];
-        Some(Card { view, name, note, icon, color: tint, create, frame: Bounds::default(), dark: None, shown: false })
+        Some(Card { selection: None, view, name, note, icon, color: tint, create, frame: Bounds::default(), dark: None, shown: false })
     }
 }
 
@@ -252,58 +253,76 @@ unsafe fn layout(card: &Card, w: f64) {
 }
 
 /// 图标和颜色两颗按钮照当前选的重画，菜单里当前那一项打勾。
-unsafe fn refresh(card: &Card) {
+unsafe fn refresh(card: &mut Card) {
     unsafe {
         let (icon, color) = PICKED.with(|p| p.borrow().clone());
+        let (dark, english) = (crate::theme::dark(), crate::settings::english());
+        let old = card.selection.as_ref();
+        let glyph = old.is_none_or(|s| s.icon != icon);
+        let tint = old.is_none_or(|s| s.color != color || s.dark != dark);
+        let language = old.is_none_or(|s| s.english != english);
+        if !(glyph || tint || language) { return; }
         let image = |symbol: &str| -> *mut AnyObject { msg_send![AnyClass::get(c"UIImage").unwrap(), systemImageNamed: ns_string(symbol)] };
         let tinted = |symbol: &str, name: &str| -> *mut AnyObject {
             let Some(c) = crate::theme::callout_border_swatch(name) else { return image(symbol); };
             // 1 = UIImageRenderingModeAlwaysOriginal
             msg_send![image(symbol), imageWithTintColor: super::glass::ui_color(c), renderingMode: 1isize]
         };
-        let face = |button: *mut AnyObject, title: Option<&str>, picture: *mut AnyObject| {
-            let config: *mut AnyObject = msg_send![button, configuration];
-            let _: () = msg_send![config, setTitle: title.map_or(std::ptr::null_mut(), |t| ns_string(t))];
+        // 图标和描边各自更新。只选颜色时，图标和它的菜单都沿用。
+        if glyph || tint {
+            let config: *mut AnyObject = msg_send![card.icon, configuration];
+            if glyph {
+                let _: () = msg_send![config, setTitle: std::ptr::null_mut::<AnyObject>()];
+                let _: () = msg_send![config, setImage: super::glass::icon_image(super::folder_icons::name(icon.as_deref()), 20.)];
+            }
+            if tint {
+                let ink = color.and_then(crate::theme::callout_border_swatch).unwrap_or_else(crate::theme::Theme::icon);
+                let _: () = msg_send![config, setBaseForegroundColor: super::glass::ui_color(ink)];
+            }
+            let _: () = msg_send![card.icon, setConfiguration: config];
+        }
+        if tint {
+            let config: *mut AnyObject = msg_send![card.color, configuration];
+            let picture = match color { Some(c) => tinted("circle.fill", c), None => image("plus") };
+            let _: () = msg_send![config, setTitle: std::ptr::null_mut::<AnyObject>()];
             let _: () = msg_send![config, setImage: picture];
-            let _: () = msg_send![button, setConfiguration: config];
-        };
-        // 和首页共用同一份 SVG，颜色只染描边，不切换为实心或彩色 emoji。
-        face(card.icon, None, super::glass::icon_image(super::folder_icons::name(icon.as_deref()), 20.));
-        let config: *mut AnyObject = msg_send![card.icon, configuration];
-        let ink = color.and_then(crate::theme::callout_border_swatch).unwrap_or_else(crate::theme::Theme::icon);
-        let _: () = msg_send![config, setBaseForegroundColor: super::glass::ui_color(ink)];
-        let _: () = msg_send![card.icon, setConfiguration: config];
-        match color { Some(c) => face(card.color, None, tinted("circle.fill", c)), None => face(card.color, None, image("plus")) }
+            let _: () = msg_send![card.color, setConfiguration: config];
+        }
         let actions = || -> *mut AnyObject { msg_send![AnyClass::get(c"NSMutableArray").unwrap(), array] };
         let pick = |title: &str, picture: *mut AnyObject, checked: bool, run: Box<dyn Fn()>| -> *mut AnyObject {
-            let handler = block2::RcBlock::new(move |_action: *mut AnyObject| { run(); CARD.with(|c| if let Some(card) = c.borrow().as_ref() { refresh(card); }); });
+            let handler = block2::RcBlock::new(move |_action: *mut AnyObject| { run(); CARD.with(|c| if let Some(card) = c.borrow_mut().as_mut() { refresh(card); }); });
             let action: *mut AnyObject = msg_send![AnyClass::get(c"UIAction").unwrap(), actionWithTitle: ns_string(title), image: picture, identifier: std::ptr::null_mut::<AnyObject>(), handler: &*handler];
             // 1 = UIMenuElementStateOn
             if checked { let _: () = msg_send![action, setState: 1isize]; }
             action
         };
         let group = |options: usize, children: *mut AnyObject| -> *mut AnyObject { msg_send![AnyClass::get(c"UIMenu").unwrap(), menuWithTitle: ns_string(""), image: std::ptr::null_mut::<AnyObject>(), identifier: std::ptr::null_mut::<AnyObject>(), options: options, children: children] };
-        // 图标：统一的线性图标排成几排（1 | 128 = 就地展开的一排「调色板」），最下面一项换回默认。
-        let root = actions();
-        for row in super::folder_icons::CHOICES.chunks(6) {
-            let cells = actions();
-            for choice in row {
-                let value = choice.value;
-                let picture = super::glass::icon_image(choice.glyph, 20.);
-                let _: () = msg_send![cells, addObject: pick(tr(choice.zh, choice.en), picture, icon.as_deref() == Some(value), Box::new(move || PICKED.with(|p| p.borrow_mut().0 = Some(value.to_string()))))];
+        if glyph || language {
+            // 图标：统一的线性图标排成几排（1 | 128 = 就地展开的一排「调色板」），最下面一项换回默认。
+            let root = actions();
+            for row in super::folder_icons::CHOICES.chunks(6) {
+                let cells = actions();
+                for choice in row {
+                    let value = choice.value;
+                    let picture = super::glass::icon_image(choice.glyph, 20.);
+                    let _: () = msg_send![cells, addObject: pick(tr(choice.zh, choice.en), picture, icon.as_deref() == Some(value), Box::new(move || PICKED.with(|p| p.borrow_mut().0 = Some(value.to_string()))))];
+                }
+                let _: () = msg_send![root, addObject: group(1 | 128, cells)];
+            }
+            let _: () = msg_send![root, addObject: pick(tr("使用默认图标", "Use the default icon"), super::glass::icon_image("folder", 20.), icon.is_none(), Box::new(|| PICKED.with(|p| p.borrow_mut().0 = None)))];
+            let _: () = msg_send![card.icon, setMenu: group(0, root)];
+        }
+        if tint || language {
+            // 颜色：一排色点，下面一项去掉颜色。
+            let (root, cells) = (actions(), actions());
+            for (name, zh, en) in COLORS {
+                let _: () = msg_send![cells, addObject: pick(tr(zh, en), tinted("circle.fill", name), color == Some(name), Box::new(move || PICKED.with(|p| p.borrow_mut().1 = Some(name))))];
             }
             let _: () = msg_send![root, addObject: group(1 | 128, cells)];
+            let _: () = msg_send![root, addObject: pick(tr("无颜色", "No color"), image("circle.slash"), color.is_none(), Box::new(|| PICKED.with(|p| p.borrow_mut().1 = None)))];
+            let _: () = msg_send![card.color, setMenu: group(0, root)];
         }
-        let _: () = msg_send![root, addObject: pick(tr("使用默认图标", "Use the default icon"), super::glass::icon_image("folder", 20.), icon.is_none(), Box::new(|| PICKED.with(|p| p.borrow_mut().0 = None)))];
-        let _: () = msg_send![card.icon, setMenu: group(0, root)];
-        // 颜色：一排色点，下面一项去掉颜色。
-        let (root, cells) = (actions(), actions());
-        for (name, zh, en) in COLORS {
-            let _: () = msg_send![cells, addObject: pick(tr(zh, en), tinted("circle.fill", name), color == Some(name), Box::new(move || PICKED.with(|p| p.borrow_mut().1 = Some(name))))];
-        }
-        let _: () = msg_send![root, addObject: group(1 | 128, cells)];
-        let _: () = msg_send![root, addObject: pick(tr("无颜色", "No color"), image("circle.slash"), color.is_none(), Box::new(|| PICKED.with(|p| p.borrow_mut().1 = None)))];
-        let _: () = msg_send![card.color, setMenu: group(0, root)];
+        card.selection = Some(Selection { icon, color, dark, english });
     }
 }
 

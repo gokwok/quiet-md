@@ -114,6 +114,7 @@ fn clip_info(clip: &str) -> Option<Clip> {
 }
 
 fn save_info(clip: &str, info: &Clip) {
+    invalidate_clip(clip);
     CLIPS.with(|c| c.borrow_mut().insert(clip.to_owned(), Some(info.clone())));
     let Some(path) = file(clip, "json") else { return };
     let _ = std::fs::create_dir_all(dir());
@@ -242,6 +243,7 @@ fn generate(clip: String, mut info: Clip, doc: &Document, cx: &mut Context<Edito
             // 这里到写完没有等待，作废的检查和写文件之间不会插进别的。
             if !live() { return Ok(()) }
             let path = file(&clip, "mp3").ok_or_else(|| tr("无法保存音频", "Could not save the audio").to_owned())?;
+            invalidate_clip(&clip);
             std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(path, audio)).map_err(|_| tr("无法保存音频", "Could not save the audio").to_owned())?;
             info.starts = starts;
             info.length = length;
@@ -342,6 +344,7 @@ fn playing(clip: &str) -> bool { PLAYING.with(|p| p.borrow().as_ref().is_some_an
 fn play(clip: String, cx: &mut Context<Editor>) {
     stop();
     assistant::preview::stop();
+    invalidate_clip(&clip);
     let Some(bytes) = file(&clip, "mp3").and_then(|p| std::fs::read(p).ok()) else { return toast(tr("找不到这段配音的音频", "The audio for this voice over is missing")) };
     let Some(player) = assistant::preview::open(&bytes) else { return toast(tr("无法播放", "Could not play")) };
     let length: f64 = unsafe { msg_send![player, duration] };
@@ -656,17 +659,63 @@ fn slot(clip: &str) -> usize {
 
 fn clock(secs: f32) -> String { let s = secs.max(0.).round() as u32; format!("{}:{:02}", s / 60, s % 60) }
 
+#[derive(Default)]
+struct RowCache {
+    generation: Option<u64>,
+    clips: HashMap<String, (Option<BlockId>, bool)>,
+    audio: HashMap<String, (std::time::Instant, bool)>,
+}
+thread_local! { static ROWS: RefCell<HashMap<EntityId, RowCache>> = RefCell::new(HashMap::new()); }
+fn invalidate_clip(clip: &str) {
+    ROWS.with(|r| for cache in r.borrow_mut().values_mut() { cache.clips.remove(clip); cache.audio.remove(clip); });
+}
+
+// 画行时 Editor 已经借出，不能再经 cx 读它。在编辑器通知时取版本，播放进度等通知不清缓存。
+fn watch_rows(cx: &mut Context<Editor>) {
+    let id = cx.entity_id();
+    if ROWS.with(|r| r.borrow().contains_key(&id)) { return; }
+    ROWS.with(|r| r.borrow_mut().insert(id, RowCache::default()));
+    cx.observe_self(move |ed, _| ROWS.with(|r| {
+        if let Some(cache) = r.borrow_mut().get_mut(&id) && cache.generation.replace(ed.core.generation) != Some(ed.core.generation) {
+            cache.clips.clear();
+        }
+    })).detach();
+    cx.on_release(move |_, _| { ROWS.with(|r| r.borrow_mut().remove(&id)); }).detach();
+}
+
 /// 这一块下面的配音行：在这一块结束的那几段配音，一段一行。
 pub fn rows(b: &Block, doc: &Document, cx: &mut Context<Editor>) -> Vec<AnyElement> {
     let mut clips: Vec<String> = vec![];
     for (_, m) in b.text.spans() { if let Some(v) = &m.voice && !clips.contains(v) { clips.push(v.clone()); } }
-    clips.retain(|c| doc.voiced(c).last().is_some_and(|(id, _)| *id == b.id));
-    clips.into_iter().map(|clip| {
-        let row = row(clip.clone(), doc, cx);
-        match clip_info(&clip).filter(|i| !i.script.is_empty() && SHOWN.with(|s| s.borrow().contains(&clip))) {
+    if clips.is_empty() { return vec![]; }
+    watch_rows(cx);
+    let id = cx.entity_id();
+    clips.into_iter().filter_map(|clip| {
+        let (stale, audio) = ROWS.with(|r| {
+            let mut r = r.borrow_mut();
+            let cache = r.get_mut(&id)?;
+            let (last, stale) = *cache.clips.entry(clip.clone()).or_insert_with(|| {
+                let last = doc.voiced(&clip).last().map(|(id, _)| *id);
+                (last, clip_info(&clip).is_some_and(|i| doc.voice_text(&clip) != i.text))
+            });
+            if last != Some(b.id) { return None; }
+            // 本地写入立即失效；同步下载或外部删除的文件也能重新认出来。
+            let audio = match cache.audio.get(&clip) {
+                Some((at, has)) if at.elapsed() < Duration::from_secs(2) => *has,
+                _ => {
+                    let has = file(&clip, "mp3").is_some_and(|p| p.exists());
+                    cache.audio.insert(clip.clone(), (std::time::Instant::now(), has));
+                    has
+                }
+            };
+            Some((stale, audio))
+        })?;
+        let info = clip_info(&clip);
+        let row = row(clip.clone(), info.as_ref(), stale, audio, cx);
+        Some(match info.filter(|i| !i.script.is_empty() && SHOWN.with(|s| s.borrow().contains(&clip))) {
             Some(info) => div().flex().flex_col().child(row).child(script(&clip, &info, cx)).into_any_element(),
             None => row,
-        }
+        })
     }).collect()
 }
 
@@ -697,19 +746,16 @@ fn script(clip: &str, info: &Clip, cx: &mut Context<Editor>) -> AnyElement {
         .on_mouse_down(MouseButton::Left, cx.listener(fold)).children(lines).into_any_element()
 }
 
-fn row(clip: String, doc: &Document, cx: &mut Context<Editor>) -> AnyElement {
-    let info = clip_info(&clip);
+fn row(clip: String, info: Option<&Clip>, stale: bool, has_audio: bool, cx: &mut Context<Editor>) -> AnyElement {
     let job = JOBS.with(|j| j.borrow().get(&clip).map(|j| match j { Job::Running | Job::Writing => None, Job::Failed(e) => Some(e.clone()) }));
     let on = playing(&clip);
-    let role = info.as_ref().and_then(|i| assistant::roles::all().into_iter().find(|r| r.voice_id() == i.voice_id));
-    let face = match (&role, &info) {
+    let role = info.and_then(|i| assistant::roles::all().into_iter().find(|r| r.voice_id() == i.voice_id));
+    let face = match (&role, info) {
         (Some(r), _) => assistant::roles::avatar(r, 20.),
         (None, Some(i)) => assistant::roles::orb(&i.voice_id, 20.).into_any_element(),
         (None, None) => assistant::roles::orb(&clip, 20.).into_any_element(),
     };
-    let name: SharedString = role.as_ref().map(|r| r.name().to_owned()).or_else(|| info.as_ref().map(|i| i.role.clone())).unwrap_or_default().into();
-    let has_audio = file(&clip, "mp3").is_some_and(|p| p.exists());
-    let stale = info.as_ref().is_some_and(|i| doc.voice_text(&clip) != i.text);
+    let name: SharedString = role.as_ref().map(|r| r.name().to_owned()).or_else(|| info.map(|i| i.role.clone())).unwrap_or_default().into();
     let status: SharedString = match &job {
         Some(None) if JOBS.with(|j| matches!(j.borrow().get(&clip), Some(Job::Writing))) => tr("编写台本", "Writing script").into(),
         Some(None) => tr("生成中", "Generating").into(),
@@ -720,9 +766,9 @@ fn row(clip: String, doc: &Document, cx: &mut Context<Editor>) -> AnyElement {
             format!("{} / {}", clock(at as f32), clock(p.length))
         })).unwrap_or_default().into(),
         None if stale => tr("文字已改动", "Text changed").into(),
-        None => match info.as_ref().filter(|i| !i.lang.is_empty() && !i.script.is_empty()) {
+        None => match info.filter(|i| !i.lang.is_empty() && !i.script.is_empty()) {
             Some(i) => format!("{} · {}", clock(i.length), assistant::roles::lang_name(&i.lang)).into(),
-            None => clock(info.as_ref().map_or(0., |i| i.length)).into(),
+            None => clock(info.map_or(0., |i| i.length)).into(),
         },
     };
     let tap = { let clip = clip.clone(); move |ed: &mut Editor, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Editor>| {
@@ -737,7 +783,7 @@ fn row(clip: String, doc: &Document, cx: &mut Context<Editor>) -> AnyElement {
     } };
     let n = slot(&clip);
     let mut items = vec![menu::Item::new(REDO[n], tr("重新生成", "Regenerate"), "arrow.clockwise", 0)];
-    if let Some(i) = &info {
+    if let Some(i) = info {
         let tags = menu::Item::new(TAGS[n], tr("语气标签", "Audio Tags"), "theatermasks", 1).checked(i.tags && tagged(&i.model));
         items.push(if tagged(&i.model) { tags } else { tags.disabled() });
         let langs = assistant::roles::LANGS.iter().zip(LANG).map(|(&(_, code, _), ids)| menu::Item::new(ids[n], assistant::roles::lang_name(code), "", 0).checked(i.lang == code)).collect();
@@ -779,6 +825,7 @@ pub fn menu_action(id: &str, w: &mut Workspace, window: &mut Window, cx: &mut Co
     editor.update(cx, |ed, cx| {
         if what == "drop" {
             if playing(&clip) { stop(); }
+            invalidate_clip(&clip);
             ed.core.clear_voice(&clip);
             ed.changed(window, cx);
             // 撤销能把标记找回来：音频文件先留着。

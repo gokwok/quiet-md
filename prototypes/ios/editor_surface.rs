@@ -15,7 +15,8 @@ unsafe extern "C" {
 }
 
 type Handler = Rc<dyn Fn(&mut Editor, &str, &mut Window, &mut Context<Editor>)>;
-struct Mounted { editor: WeakEntity<Editor>, handlers: Vec<Handler>, target: Option<(u64,usize)>, seen: bool, revision: u64 }
+struct Model { rows: Value, json: Rc<CString>, layout: (usize, Bounds<Pixels>, bool) }
+struct Mounted { model: Option<Model>, editor: WeakEntity<Editor>, handlers: Vec<Handler>, target: Option<(u64,usize)>, seen: bool, revision: u64 }
 thread_local! { static NEXT: Cell<u64> = const { Cell::new(0) }; static LIVE: RefCell<HashMap<&'static str, Mounted>> = RefCell::new(HashMap::new()); }
 
 pub fn begin(window: &Window) {
@@ -109,16 +110,30 @@ impl Surface {
     }
     pub fn source(&mut self, title: &str, value: &str, language: &str, change: impl Fn(&mut Editor,&str,&mut Window,&mut Context<Editor>) + 'static) {
         let input = self.action(change);
-        let mut tokens = vec![];
-        let (mut byte,mut utf16) = (0,0);
-        for (r,color,_) in crate::highlight::spans(language,value) {
-            if r.start<byte { continue; }
-            utf16 += value[byte..r.start].encode_utf16().count();
-            let n = value[r.clone()].encode_utf16().count();
-            let c = Rgba::from(color);
-            tokens.push(json!([utf16,n,c.r,c.g,c.b])); utf16 += n; byte = r.end;
-        }
-        self.rows.push(json!({"field":title,"value":value,"multi":true,"tokens":tokens,"input":input,"focus":true,"stretch":true}));
+        use std::hash::{Hash, Hasher};
+        type Tokens = (String, u64, usize, u64, Vec<Value>);
+        thread_local! { static TOKENS: RefCell<Option<Tokens>> = const { RefCell::new(None) }; }
+        let mut hash = rustc_hash::FxHasher::default();
+        value.hash(&mut hash);
+        let (hash, theme) = (hash.finish(), crate::themes::generation());
+        let tokens = TOKENS.with(|cache| {
+            if let Some((lang, stamp, len, rev, tokens)) = cache.borrow().as_ref()
+                && lang == language && *stamp == hash && *len == value.len() && *rev == theme { return tokens.clone(); }
+            let mut tokens = vec![];
+            let (mut byte,mut utf16) = (0,0);
+            for (r,color,_) in crate::highlight::spans(language,value) {
+                if r.start<byte { continue; }
+                utf16 += value[byte..r.start].encode_utf16().count();
+                let n = value[r.clone()].encode_utf16().count();
+                let c = Rgba::from(color);
+                tokens.push(json!([utf16,n,c.r,c.g,c.b])); utf16 += n; byte = r.end;
+            }
+            *cache.borrow_mut() = Some((language.to_owned(), hash, value.len(), theme, tokens.clone()));
+            tokens
+        });
+        let mut row = json!({"field":title,"value":value,"multi":true,"input":input,"focus":true,"stretch":true});
+        row["tokens"] = Value::Array(tokens);
+        self.rows.push(row);
     }
     pub fn list(&mut self) { self.rows.push(json!({"list":true,"h":0})); }
     /// 自定义行（查找结果卡片、分组标题、空状态、附件缩略图），`h` 写在行里。
@@ -162,7 +177,7 @@ impl Surface {
     }
     pub fn element(self, key: &'static str, width: Pixels, max_height: Pixels, editor: WeakEntity<Editor>) -> AnyElement {
         let height = px(self.height).min(max_height.max(px(44.)));
-        let model = CString::new(Value::Array(self.rows).to_string()).unwrap();
+        let rows = Value::Array(self.rows);
         let handlers = self.handlers;
         let target = self.target;
         div().relative().w(width).h(height).occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -170,16 +185,27 @@ impl Surface {
                 let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
                 let RawWindowHandle::UiKit(handle) = handle.as_raw() else { return };
                 let parent = super::shot::overlay(handle.ui_view.as_ptr().cast());
-                LIVE.with(|m| {
+                let dark = crate::theme::dark();
+                let layout = (parent as usize, b, dark);
+                let model = LIVE.with(|m| {
                     let mut m = m.borrow_mut();
                     if m.get(key).is_some_and(|p| p.editor != editor || p.target != target) {
                         unsafe { quiet_hide_editor_surface(CString::new(key).unwrap().as_ptr()); } m.remove(key);
                     }
-                    let panel = m.entry(key).or_insert_with(|| Mounted { editor: editor.clone(), handlers: vec![], target, seen: false,
+                    let panel = m.entry(key).or_insert_with(|| Mounted { model: None, editor: editor.clone(), handlers: vec![], target, seen: false,
                         revision: NEXT.with(|n| { n.set(n.get()+1); n.get() }) });
-                    panel.seen = true; panel.handlers.clone_from(&handlers);
+                    panel.seen = true; panel.handlers = handlers;
+                    if let Some(old) = &mut panel.model && old.rows == rows {
+                        if old.layout == layout { return None; }
+                        old.layout = layout;
+                        return Some(old.json.clone());
+                    }
+                    let json = Rc::new(CString::new(rows.to_string()).unwrap());
+                    panel.model = Some(Model { rows, json: json.clone(), layout });
+                    Some(json)
                 });
-                unsafe { quiet_editor_surface(parent.cast(), CString::new(key).unwrap().as_ptr(), model.as_ptr(), b.origin.x.into(), b.origin.y.into(), b.size.width.into(), b.size.height.into(), crate::theme::dark()); }
+                let Some(model) = model else { return };
+                unsafe { quiet_editor_surface(parent.cast(), CString::new(key).unwrap().as_ptr(), model.as_ptr(), b.origin.x.into(), b.origin.y.into(), b.size.width.into(), b.size.height.into(), dark); }
             }).absolute().inset_0()).into_any_element()
     }
 }

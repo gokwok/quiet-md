@@ -7,6 +7,7 @@ use std::cell::RefCell;
 
 use gpui::*;
 use objc2::msg_send;
+use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{Encoding, RefEncode};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
@@ -14,7 +15,10 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// 系统有没有 Liquid Glass。没有时各处照旧用 GPUI 画。
 /// `QUIET_MD_IOS_NO_GLASS`：当作没有，用来在新系统上检查旧系统的版式。
-pub fn supported() -> bool { AnyClass::get(c"UIGlassEffect").is_some() && std::env::var_os("QUIET_MD_IOS_NO_GLASS").is_none() }
+pub fn supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| AnyClass::get(c"UIGlassEffect").is_some() && std::env::var_os("QUIET_MD_IOS_NO_GLASS").is_none())
+}
 /// 悬浮玻璃钮上图标和字的墨色：浅色下接近纯黑（#0C0C0B，实测 Craft iOS 的截图；系统菜单钮自己画出来的也是这个深浅），比正文的 `Theme::text()` 深一档；深色下就是正文色。
 pub fn ink() -> Hsla { if crate::theme::dark() { crate::theme::Theme::text() } else { rgb(0x0c0c0b).into() } }
 
@@ -36,7 +40,16 @@ unsafe impl RefEncode for CGColor { const ENCODING_REF: Encoding = Encoding::Poi
 
 #[derive(Clone, PartialEq)]
 struct Look { frame: Bounds<Pixels>, tint: Option<Hsla>, icon: Option<Icon>, label: Option<(SharedString, Hsla)>, tabs: Vec<Icon>, picked: Option<(usize, Hsla)>, radius: Option<f32>, bare: bool, heavy: bool, bar: bool, stacked: bool, actions: Vec<Tap>, dark: bool, shape: Option<Shape>, clip: Option<Bounds<Pixels>> }
-struct Pane { key: &'static str, view: *mut AnyObject, image: *mut AnyObject, text: *mut AnyObject, tabs: Vec<*mut AnyObject>, hits: Vec<*mut AnyObject>, pill: *mut AnyObject, shape: *mut AnyObject, look: Option<Look>, seen: bool, shown: bool }
+impl Look {
+    fn mask(&self) -> Option<Bounds<Pixels>> {
+        let inside = self.clip?.intersect(&self.frame);
+        (inside != self.frame).then(|| Bounds::new(inside.origin - self.frame.origin, inside.size))
+    }
+    fn left(&self) -> f64 { 14. + self.icon.map_or(0., |i| f64::from(i.1) + 8.) }
+    fn label_left(&self) -> f64 { self.left() + self.shape.as_ref().map_or(0., |s| f64::from(s.size) + 8.) }
+}
+
+struct Pane { content: *mut AnyObject, key: &'static str, view: *mut AnyObject, image: *mut AnyObject, text: *mut AnyObject, tabs: Vec<*mut AnyObject>, hits: Vec<*mut AnyObject>, pill: *mut AnyObject, shape: *mut AnyObject, look: Option<Look>, seen: bool, shown: bool }
 
 thread_local! { static PANES: RefCell<Vec<Pane>> = const { RefCell::new(Vec::new()) }; }
 
@@ -222,48 +235,42 @@ pub fn pulse(key: &'static str) {
     } });
 }
 
-/// 轻的触感反馈：长按出菜单、点悬浮按钮。
-pub fn haptic() {
-    // 设置 › 外观 › 启用触感 关了就不震。
-    if !crate::settings::prefs().haptics { return; }
-    let Some(class) = AnyClass::get(c"UIImpactFeedbackGenerator") else { return; };
+// 主线程各留一份，余震另用一份，免得连点打断 prepare。
+fn impact(style: isize) -> Option<Retained<AnyObject>> {
+    let class = AnyClass::get(c"UIImpactFeedbackGenerator")?;
     unsafe {
         let generator: *mut AnyObject = msg_send![class, alloc];
-        // 0 = UIImpactFeedbackStyleLight
-        let generator: *mut AnyObject = msg_send![generator, initWithStyle: 0isize];
-        let _: () = msg_send![generator, impactOccurred];
-        let _: () = msg_send![generator, release];
+        let generator: *mut AnyObject = msg_send![generator, initWithStyle: style];
+        Retained::from_raw(generator)
     }
+}
+thread_local! {
+    static LIGHT: Option<Retained<AnyObject>> = impact(0);
+    static HEAVY: Option<Retained<AnyObject>> = impact(2);
+    static ECHO: Option<Retained<AnyObject>> = impact(2);
+    static SELECT: Option<Retained<AnyObject>> = AnyClass::get(c"UISelectionFeedbackGenerator").and_then(|class| unsafe { msg_send![class, new] });
+}
+
+/// 轻的触感反馈：长按出菜单、点悬浮按钮。
+pub fn haptic() {
+    if !crate::settings::prefs().haptics { return; }
+    LIGHT.with(|g| if let Some(g) = g.as_deref() { unsafe { let _: () = msg_send![g, impactOccurred]; } });
 }
 
 /// 删除：比平常的轻触厚、长一点。一下重的，紧接着一下稍轻的余震（约 70ms 后），合起来像一记「咚」。
 pub(super) fn delete_haptic() {
     if !crate::settings::prefs().haptics { return; }
-    let Some(class) = AnyClass::get(c"UIImpactFeedbackGenerator") else { return; };
-    unsafe {
-        // 2 = UIImpactFeedbackStyleHeavy
-        let first: *mut AnyObject = msg_send![class, alloc];
-        let first: *mut AnyObject = msg_send![first, initWithStyle: 2isize];
-        let _: () = msg_send![first, impactOccurredWithIntensity: 1f64];
-        let _: () = msg_send![first, release];
-        // 余震：performSelector 在主线程排一下，过一会儿再震（它会持有生成器直到震完）。
-        let echo: *mut AnyObject = msg_send![class, alloc];
-        let echo: *mut AnyObject = msg_send![echo, initWithStyle: 2isize];
+    HEAVY.with(|g| if let Some(g) = g.as_deref() { unsafe { let _: () = msg_send![g, impactOccurredWithIntensity: 1f64]; } });
+    ECHO.with(|g| if let Some(echo) = g.as_deref() { unsafe {
         let _: () = msg_send![echo, prepare];
         let _: () = msg_send![echo, performSelector: objc2::sel!(impactOccurred), withObject: std::ptr::null_mut::<AnyObject>(), afterDelay: 0.07f64];
-        let _: () = msg_send![echo, release];
-    }
+    } });
 }
 
 /// 切到另一个选项时的轻触感。
 pub(super) fn selection_haptic() {
     if !crate::settings::prefs().haptics { return; }
-    let Some(class) = AnyClass::get(c"UISelectionFeedbackGenerator") else { return; };
-    unsafe {
-        let generator: *mut AnyObject = msg_send![class, new];
-        let _: () = msg_send![generator, selectionChanged];
-        let _: () = msg_send![generator, release];
-    }
+    SELECT.with(|g| if let Some(g) = g.as_deref() { unsafe { let _: () = msg_send![g, selectionChanged]; } });
 }
 
 pub(crate) unsafe fn ns_string(s: &str) -> *mut AnyObject {
@@ -272,11 +279,10 @@ pub(crate) unsafe fn ns_string(s: &str) -> *mut AnyObject {
 }
 
 /// 只露出 `frame` 里落在 `clip` 之内的那一截（没有 `clip` 或整个都在里面就不套遮罩）。
-unsafe fn clip(view: *mut AnyObject, frame: Bounds<Pixels>, clip: Option<Bounds<Pixels>>) {
+unsafe fn clip(view: *mut AnyObject, mask_frame: Option<Bounds<Pixels>>) {
     unsafe {
         let layer: *mut AnyObject = msg_send![view, layer];
-        let inside = clip.map(|c| c.intersect(&frame));
-        let Some(inside) = inside.filter(|i| *i != frame) else { let _: () = msg_send![layer, setMask: std::ptr::null_mut::<AnyObject>()]; return };
+        let Some(inside) = mask_frame else { let _: () = msg_send![layer, setMask: std::ptr::null_mut::<AnyObject>()]; return };
         let ca = AnyClass::get(c"CATransaction").unwrap();
         let _: () = msg_send![ca, begin];
         let _: () = msg_send![ca, setDisableActions: true];
@@ -288,7 +294,7 @@ unsafe fn clip(view: *mut AnyObject, frame: Bounds<Pixels>, clip: Option<Bounds<
             let _: () = msg_send![mask, setBackgroundColor: black];
             let _: () = msg_send![layer, setMask: mask];
         }
-        let o = inside.origin - frame.origin;
+        let o = inside.origin;
         let _: () = msg_send![mask, setFrame: CGRect::new(CGPoint::new(f64::from(o.x), f64::from(o.y)), CGSize::new(f64::from(inside.size.width).max(0.), f64::from(inside.size.height).max(0.)))];
         let _: () = msg_send![ca, commit];
     }
@@ -322,13 +328,11 @@ fn place(key: &'static str, look: Look, window: &Window) {
                 let _: () = msg_send![content, addSubview: image];
                 let text: *mut AnyObject = msg_send![AnyClass::get(c"UILabel").unwrap(), alloc];
                 let text: *mut AnyObject = msg_send![text, init];
-                let font: *mut AnyObject = msg_send![AnyClass::get(c"UIFont").unwrap(), systemFontOfSize: 16f64];
-                let _: () = msg_send![text, setFont: font];
                 let _: () = msg_send![content, addSubview: text];
                 // 先藏着，位置定好再露面。
                 let _: () = msg_send![view, setHidden: true];
                 let _: () = msg_send![parent, addSubview: view];
-                panes.push(Pane { key, view, image, text, tabs: vec![], hits: vec![], pill, shape: std::ptr::null_mut(), look: None, seen: false, shown: false });
+                panes.push(Pane { content, key, view, image, text, tabs: vec![], hits: vec![], pill, shape: std::ptr::null_mut(), look: None, seen: false, shown: false });
                 panes.len() - 1
             }
         };
@@ -341,7 +345,9 @@ fn place(key: &'static str, look: Look, window: &Window) {
         if swap && pane.shown && super::shot::held() { return; }
         let swap = swap && pane.shown && super::shot::sliding();
         if swap { cross(pane.image); cross(pane.text); }
-        let old = pane.look.take();
+        let old = pane.look.as_ref();
+        let resized = old.is_none_or(|o| o.frame.size != look.frame.size);
+        let content = pane.content;
         let (x, y, w, h) = (f64::from(look.frame.origin.x), f64::from(look.frame.origin.y), f64::from(look.frame.size.width), f64::from(look.frame.size.height));
         let frame = CGRect::new(CGPoint::new(x, y), CGSize::new(w, h));
         if swap {
@@ -349,89 +355,118 @@ fn place(key: &'static str, look: Look, window: &Window) {
             let body = block2::RcBlock::new(move || { let _: () = msg_send![view as *mut AnyObject, setFrame: frame]; });
             let none: Option<&block2::Block<dyn Fn(objc2::runtime::Bool)>> = None;
             let _: () = msg_send![AnyClass::get(c"UIView").unwrap(), animateWithDuration: 0.34f64, delay: 0f64, usingSpringWithDamping: 0.86f64, initialSpringVelocity: 0f64, options: 4usize, animations: &*body, completion: none];
-        } else { let _: () = msg_send![pane.view, setFrame: frame]; }
-        clip(pane.view, look.frame, look.clip);
+        } else if old.is_none_or(|o| o.frame != look.frame) { let _: () = msg_send![pane.view, setFrame: frame]; }
+        if old.and_then(Look::mask) != look.mask() { clip(pane.view, look.mask()); }
         // 深浅色跟应用的设置，不跟系统。
-        let _: () = msg_send![pane.view, setOverrideUserInterfaceStyle: if look.dark { 2isize } else { 1isize }];
-        if old.as_ref().map(|o| o.radius) != Some(look.radius) && let Some(r) = look.radius && let (Some(corners), Some(corner)) = (AnyClass::get(c"UICornerConfiguration"), AnyClass::get(c"UICornerRadius")) {
+        if old.is_none_or(|o| o.dark != look.dark) {
+            let _: () = msg_send![pane.view, setOverrideUserInterfaceStyle: if look.dark { 2isize } else { 1isize }];
+        }
+        if old.map(|o| o.radius) != Some(look.radius) && let Some(r) = look.radius && let (Some(corners), Some(corner)) = (AnyClass::get(c"UICornerConfiguration"), AnyClass::get(c"UICornerRadius")) {
             let fixed: *mut AnyObject = msg_send![corner, fixedRadius: f64::from(r)];
             let config: *mut AnyObject = msg_send![corners, configurationWithUniformRadius: fixed];
             let _: () = msg_send![pane.view, setCornerConfiguration: config];
         }
         if look.bare {
             // 没有自己的玻璃，但要压在作底的那块上面。
-            let _: () = msg_send![pane.view, setEffect: std::ptr::null_mut::<AnyObject>()];
-            let _: () = msg_send![parent, bringSubviewToFront: pane.view];
-            if look.stacked {
+            if old.is_none_or(|o| !o.bare) {
+                let _: () = msg_send![pane.view, setEffect: std::ptr::null_mut::<AnyObject>()];
+            }
+            if old.is_some_and(|o| !o.bare || !pane.shown && allowed) { let _: () = msg_send![parent, bringSubviewToFront: pane.view]; }
+            if look.stacked && old.is_none_or(|o| !o.stacked || o.tint != look.tint) {
                 let _: () = msg_send![pane.view, setBackgroundColor: ui_color(look.tint.unwrap_or_else(gpui::transparent_black))];
                 let layer: *mut AnyObject = msg_send![pane.view, layer];
                 let _: () = msg_send![layer, setCornerRadius: 16f64];
             }
-        } else if old.as_ref().map(|o| (o.tint, o.actions.is_empty())) != Some((look.tint, look.actions.is_empty())) {
+        } else if old.filter(|o| !o.bare).map(|o| (o.tint, o.actions.is_empty())) != Some((look.tint, look.actions.is_empty())) {
             let _: () = msg_send![pane.view, setEffect: effect(&look)];
         }
         // 带文字时内容从左边 14pt 起排，否则图标居中。
-        let mut left = 14.;
+        let left = 14.;
         if let Some((name, size, color)) = look.icon {
-            if old.as_ref().and_then(|o| o.icon).map(|i| (i.0, i.1)) != Some((name, size)) {
-                let _: () = msg_send![pane.image, setImage: icon_image(&if look.stacked { format!("editor-icons/{name}") } else { name.to_string() }, size)];
+            if old.filter(|o| o.stacked == look.stacked).and_then(|o| o.icon).map(|i| (i.0, i.1)) != Some((name, size)) {
+                let _: () = msg_send![pane.image, setImage: if look.stacked { icon_image(&format!("editor-icons/{name}"), size) } else { icon_image(name, size) }];
                 // SF Symbols 不是正方形（相机是横的）：照原样居中（4 = UIViewContentModeCenter），不拉进方框，免得压扁；SVG 图标本来就画成方的。
                 let _: () = msg_send![pane.image, setContentMode: if name.starts_with("sf:") { 4isize } else { 0isize }];
             }
-            let _: () = msg_send![pane.image, setTintColor: ui_color(color)];
-            let s = f64::from(size);
-            let ix = if look.label.is_some() && !look.stacked { left } else { (w - s) / 2. };
-            let _: () = msg_send![pane.image, setFrame: CGRect::new(CGPoint::new(ix, if look.stacked { 8. } else { (h - s) / 2. }), CGSize::new(s, s))];
-            left += s + 8.;
+            if old.and_then(|o| o.icon).map(|i| i.2) != Some(color) {
+                let _: () = msg_send![pane.image, setTintColor: ui_color(color)];
+            }
+            if resized || old.is_none_or(|o| o.icon.map(|i| i.1) != Some(size) || o.stacked != look.stacked || o.label.is_some() != look.label.is_some()) {
+                let s = f64::from(size);
+                let ix = if look.label.is_some() && !look.stacked { left } else { (w - s) / 2. };
+                let _: () = msg_send![pane.image, setFrame: CGRect::new(CGPoint::new(ix, if look.stacked { 8. } else { (h - s) / 2. }), CGSize::new(s, s))];
+            }
         }
-        let _: () = msg_send![pane.image, setHidden: look.icon.is_none()];
-        if let Some(shape) = &look.shape {
-            let content: *mut AnyObject = msg_send![pane.view, contentView];
+        if old.is_none_or(|o| o.icon.is_some() != look.icon.is_some()) {
+            let _: () = msg_send![pane.image, setHidden: look.icon.is_none()];
+        }
+        if let Some(shape) = &look.shape && old.is_none_or(|o| o.shape != look.shape || o.left() != look.left() || o.frame.size.height != look.frame.size.height) {
+            let left = look.left();
             if pane.shape.is_null() {
                 pane.shape = msg_send![AnyClass::get(c"CAShapeLayer").unwrap(), layer];
                 let host: *mut AnyObject = msg_send![content, layer];
                 let _: () = msg_send![host, addSublayer: pane.shape];
             }
             let s = f64::from(shape.size);
-            let path: *mut AnyObject = msg_send![AnyClass::get(c"UIBezierPath").unwrap(), bezierPath];
-            let pt = |x: f32, y: f32| CGPoint::new(f64::from(x), f64::from(y));
-            for seg in &shape.segs {
-                match *seg {
-                    Seg::Move(x, y) => { let _: () = msg_send![path, moveToPoint: pt(x, y)]; }
-                    Seg::Line(x, y) => { let _: () = msg_send![path, addLineToPoint: pt(x, y)]; }
-                    Seg::Cubic(ax, ay, bx, by, x, y) => { let _: () = msg_send![path, addCurveToPoint: pt(x, y), controlPoint1: pt(ax, ay), controlPoint2: pt(bx, by)]; }
-                    Seg::Close => { let _: () = msg_send![path, closePath]; }
-                }
-            }
-            let cg: *mut CGPath = msg_send![path, CGPath];
-            let fill: *const CGColor = msg_send![ui_color(shape.color), CGColor];
             // 每帧换形状：关掉图层自带的隐式动画，不然每一帧都慢半拍地追。
             let ca = AnyClass::get(c"CATransaction").unwrap();
             let _: () = msg_send![ca, begin];
             let _: () = msg_send![ca, setDisableActions: true];
-            let _: () = msg_send![pane.shape, setFrame: CGRect::new(CGPoint::new(left, (h - s) / 2.), CGSize::new(s, s))];
-            let _: () = msg_send![pane.shape, setPath: cg];
-            let _: () = msg_send![pane.shape, setFillColor: fill];
+            let prev = old.and_then(|o| o.shape.as_ref());
+            if prev.is_none_or(|p| p.size != shape.size) || old.is_none_or(|o| o.left() != left || o.frame.size.height != look.frame.size.height) {
+                let _: () = msg_send![pane.shape, setFrame: CGRect::new(CGPoint::new(left, (h - s) / 2.), CGSize::new(s, s))];
+            }
+            if prev.is_none_or(|p| p.segs != shape.segs) {
+                let path: *mut AnyObject = msg_send![AnyClass::get(c"UIBezierPath").unwrap(), bezierPath];
+                let pt = |x: f32, y: f32| CGPoint::new(f64::from(x), f64::from(y));
+                for seg in &shape.segs {
+                    match *seg {
+                        Seg::Move(x, y) => { let _: () = msg_send![path, moveToPoint: pt(x, y)]; }
+                        Seg::Line(x, y) => { let _: () = msg_send![path, addLineToPoint: pt(x, y)]; }
+                        Seg::Cubic(ax, ay, bx, by, x, y) => { let _: () = msg_send![path, addCurveToPoint: pt(x, y), controlPoint1: pt(ax, ay), controlPoint2: pt(bx, by)]; }
+                        Seg::Close => { let _: () = msg_send![path, closePath]; }
+                    }
+                }
+                let cg: *mut CGPath = msg_send![path, CGPath];
+                let _: () = msg_send![pane.shape, setPath: cg];
+            }
+            if prev.is_none_or(|p| p.color != shape.color) {
+                let fill: *const CGColor = msg_send![ui_color(shape.color), CGColor];
+                let _: () = msg_send![pane.shape, setFillColor: fill];
+            }
             let _: () = msg_send![ca, commit];
-            left += s + 8.;
         }
-        if !pane.shape.is_null() { let _: () = msg_send![pane.shape, setHidden: look.shape.is_none()]; }
+        if !pane.shape.is_null() && old.is_none_or(|o| o.shape.is_some() != look.shape.is_some()) { let _: () = msg_send![pane.shape, setHidden: look.shape.is_none()]; }
         if let Some((label, color)) = &look.label {
-            // `heavy` 的字是半粗（0.3 = UIFontWeightSemibold）；`bar` 是导航栏上的字钮：17 号中粗（0.23 = UIFontWeightMedium），量的 Craft。
-            let font: *mut AnyObject = if look.heavy { msg_send![AnyClass::get(c"UIFont").unwrap(), systemFontOfSize: 16f64, weight: 0.3f64] }
-                else if look.bar { msg_send![AnyClass::get(c"UIFont").unwrap(), systemFontOfSize: 17f64, weight: 0.23f64] }
-                else { msg_send![AnyClass::get(c"UIFont").unwrap(), systemFontOfSize: if look.stacked { 11f64 } else { 16f64 }] };
-            let _: () = msg_send![pane.text, setFont: font];
-            let _: () = msg_send![pane.text, setText: ns_string(label)];
-            let _: () = msg_send![pane.text, setTextColor: ui_color(*color)];
-            // 只有文字的按钮，字居中（1 = NSTextAlignmentCenter）。
-            let _: () = msg_send![pane.text, setTextAlignment: if look.icon.is_none() || look.stacked { 1isize } else { 0isize }];
-            let frame = if look.stacked { CGRect::new(CGPoint::new(2., h - 23.), CGSize::new((w - 4.).max(0.), 16.)) } else { CGRect::new(CGPoint::new(left, 0.), CGSize::new((w - left - 14.).max(0.), h)) };
-            let _: () = msg_send![pane.text, setFrame: frame];
+            if old.is_none_or(|o| o.label.is_none() || (o.heavy, o.bar, o.stacked) != (look.heavy, look.bar, look.stacked)) {
+                // `heavy` 的字是半粗（0.3 = UIFontWeightSemibold）；`bar` 是导航栏上的字钮：17 号中粗（0.23 = UIFontWeightMedium），量的 Craft。
+                let font: *mut AnyObject = if look.heavy { msg_send![AnyClass::get(c"UIFont").unwrap(), systemFontOfSize: 16f64, weight: 0.3f64] }
+                    else if look.bar { msg_send![AnyClass::get(c"UIFont").unwrap(), systemFontOfSize: 17f64, weight: 0.23f64] }
+                    else { msg_send![AnyClass::get(c"UIFont").unwrap(), systemFontOfSize: if look.stacked { 11f64 } else { 16f64 }] };
+                let _: () = msg_send![pane.text, setFont: font];
+            }
+            if old.and_then(|o| o.label.as_ref()).map(|l| &l.0) != Some(label) {
+                let _: () = msg_send![pane.text, setText: ns_string(label)];
+            }
+            if old.and_then(|o| o.label.as_ref()).map(|l| l.1) != Some(*color) {
+                let _: () = msg_send![pane.text, setTextColor: ui_color(*color)];
+            }
+            if old.is_none_or(|o| o.label.is_none() || (o.icon.is_none() || o.stacked) != (look.icon.is_none() || look.stacked)) {
+                // 只有文字的按钮，字居中（1 = NSTextAlignmentCenter）。
+                let _: () = msg_send![pane.text, setTextAlignment: if look.icon.is_none() || look.stacked { 1isize } else { 0isize }];
+            }
+            if resized || old.is_none_or(|o| o.label.is_none() || o.stacked != look.stacked || o.label_left() != look.label_left()) {
+                let left = look.label_left();
+                let frame = if look.stacked { CGRect::new(CGPoint::new(2., h - 23.), CGSize::new((w - 4.).max(0.), 16.)) } else { CGRect::new(CGPoint::new(left, 0.), CGSize::new((w - left - 14.).max(0.), h)) };
+                let _: () = msg_send![pane.text, setFrame: frame];
+            }
         }
-        let _: () = msg_send![pane.text, setHidden: look.label.is_none()];
+        if old.is_none_or(|o| o.label.is_some() != look.label.is_some()) {
+            let _: () = msg_send![pane.text, setHidden: look.label.is_none()];
+        }
         // 标签栏的图标各占一格，居中；选中那格下面垫一块胶囊。
-        let content: *mut AnyObject = msg_send![pane.view, contentView];
+        let added = pane.tabs.len() < look.tabs.len();
+        let grid = resized || old.is_none_or(|o| o.tabs.len() != look.tabs.len());
         while pane.tabs.len() < look.tabs.len() {
             let tab: *mut AnyObject = msg_send![AnyClass::get(c"UIImageView").unwrap(), alloc];
             let tab: *mut AnyObject = msg_send![tab, init];
@@ -440,24 +475,38 @@ fn place(key: &'static str, look: Look, window: &Window) {
         }
         let cell = if look.tabs.is_empty() { 0. } else { (w - 8.) / look.tabs.len() as f64 };
         for (i, (name, size, color)) in look.tabs.iter().enumerate() {
-            if old.as_ref().and_then(|o| o.tabs.get(i)).map(|t| (t.0, t.1)) != Some((*name, *size)) {
+            let prev = old.and_then(|o| o.tabs.get(i));
+            if prev.map(|t| (t.0, t.1)) != Some((*name, *size)) {
                 let _: () = msg_send![pane.tabs[i], setImage: icon_image(name, *size)];
             }
-            let _: () = msg_send![pane.tabs[i], setTintColor: ui_color(*color)];
+            if prev.map(|t| t.2) != Some(*color) {
+                let _: () = msg_send![pane.tabs[i], setTintColor: ui_color(*color)];
+            }
             // 4 = UIViewContentModeCenter：SF Symbols 不是正方形，照原样居中。
-            if name.starts_with("sf:") { let _: () = msg_send![pane.tabs[i], setContentMode: 4isize]; }
-            let s = f64::from(*size);
-            let _: () = msg_send![pane.tabs[i], setFrame: CGRect::new(CGPoint::new(4. + cell * i as f64 + (cell - s) / 2., (h - s) / 2.), CGSize::new(s, s))];
+            if prev.map(|t| t.0) != Some(*name) { let _: () = msg_send![pane.tabs[i], setContentMode: if name.starts_with("sf:") { 4isize } else { 0isize }]; }
+            if grid || prev.map(|t| t.1) != Some(*size) {
+                let s = f64::from(*size);
+                let _: () = msg_send![pane.tabs[i], setFrame: CGRect::new(CGPoint::new(4. + cell * i as f64 + (cell - s) / 2., (h - s) / 2.), CGSize::new(s, s))];
+            }
         }
         if let Some((i, color)) = look.picked {
-            let _: () = msg_send![pane.pill, setFrame: CGRect::new(CGPoint::new(4. + cell * i as f64, 4.), CGSize::new(cell, h - 8.))];
-            let _: () = msg_send![pane.pill, setBackgroundColor: ui_color(color)];
-            let layer: *mut AnyObject = msg_send![pane.pill, layer];
-            let _: () = msg_send![layer, setCornerRadius: (h - 8.) / 2.];
+            if grid || old.and_then(|o| o.picked).map(|p| p.0) != Some(i) {
+                let _: () = msg_send![pane.pill, setFrame: CGRect::new(CGPoint::new(4. + cell * i as f64, 4.), CGSize::new(cell, h - 8.))];
+            }
+            if old.and_then(|o| o.picked).map(|p| p.1) != Some(color) {
+                let _: () = msg_send![pane.pill, setBackgroundColor: ui_color(color)];
+            }
+            if old.is_none_or(|o| o.picked.is_none() || o.frame.size.height != look.frame.size.height) {
+                let layer: *mut AnyObject = msg_send![pane.pill, layer];
+                let _: () = msg_send![layer, setCornerRadius: (h - 8.) / 2.];
+            }
         }
-        let _: () = msg_send![pane.pill, setHidden: look.picked.is_none()];
+        if old.is_none_or(|o| o.picked.is_some() != look.picked.is_some()) {
+            let _: () = msg_send![pane.pill, setHidden: look.picked.is_none()];
+        }
         // 自己接触摸的：每个动作一个透明的原生按钮，等分排开，压在图标上面。
-        if old.as_ref().map(|o| &o.actions) != Some(&look.actions) {
+        let rebuild = old.map(|o| &o.actions) != Some(&look.actions);
+        if rebuild {
             let _: () = msg_send![pane.view, setUserInteractionEnabled: pane.shown && !look.actions.is_empty()];
             for hit in pane.hits.drain(..) { let _: () = msg_send![hit, removeFromSuperview]; }
             for &(id, label) in &look.actions {
@@ -476,8 +525,12 @@ fn place(key: &'static str, look: Look, window: &Window) {
         }
         let span = if pane.hits.is_empty() { 0. } else { w / pane.hits.len() as f64 };
         for (i, hit) in pane.hits.iter().enumerate() {
-            let _: () = msg_send![*hit, setFrame: CGRect::new(CGPoint::new(span * i as f64, 0.), CGSize::new(span, h))];
-            let _: () = msg_send![content, bringSubviewToFront: *hit];
+            if resized || rebuild {
+                let _: () = msg_send![*hit, setFrame: CGRect::new(CGPoint::new(span * i as f64, 0.), CGSize::new(span, h))];
+            }
+            if added && !rebuild {
+                let _: () = msg_send![content, bringSubviewToFront: *hit];
+            }
         }
         pane.look = Some(look);
         // 样子摆好了再露面（露面的动画要知道是什么玻璃）。
@@ -501,6 +554,27 @@ pub(super) unsafe fn ui_color(color: Hsla) -> *mut AnyObject {
 
 /// 把资源里的 SVG 图标画成模板图：UIKit 不认 SVG，颜色由 `tintColor` 给。
 pub(super) unsafe fn icon_image(name: &str, size: f32) -> *mut AnyObject {
+    // SVG 和 SF 都是白色模板，颜色由各自的视图给，不进缓存键。
+    type Key = (String, u32);
+    thread_local! { static ICONS: RefCell<std::collections::HashMap<Key, Retained<AnyObject>>> = RefCell::new(std::collections::HashMap::new()); }
+    ICONS.with(|icons| {
+        let key = (name.to_owned(), size.to_bits());
+        if let Some(image) = icons.borrow().get(&key) { return Retained::as_ptr(image).cast_mut(); }
+        let image = unsafe { render_icon(name, size) };
+        if let Some(owned) = unsafe { Retained::retain(image) } {
+            let mut icons = icons.borrow_mut();
+            if icons.len() >= 256 {
+                let first = icons.keys().next().unwrap().clone();
+                // 保持原来的 +0 返回约定，同一轮里先取出的图仍能用。
+                let _ = Retained::autorelease_ptr(icons.remove(&first).unwrap());
+            }
+            icons.insert(key, owned);
+        }
+        image
+    })
+}
+
+unsafe fn render_icon(name: &str, size: f32) -> *mut AnyObject {
     // `sf:名字`：系统的 SF Symbols（原生玻璃上的图标，不占图标名额）。
     if let Some(name) = name.strip_prefix("sf:") { unsafe {
         let config: *mut AnyObject = msg_send![AnyClass::get(c"UIImageSymbolConfiguration").unwrap(), configurationWithPointSize: f64::from(size) * 0.82, weight: 5isize];
@@ -515,11 +589,43 @@ pub(super) unsafe fn icon_image(name: &str, size: f32) -> *mut AnyObject {
     let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(side, side) else { return std::ptr::null_mut(); };
     let k = side as f32 / tree.size().width();
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(k, k), &mut pixmap.as_mut());
-    let Ok(png) = pixmap.encode_png() else { return std::ptr::null_mut(); };
     unsafe {
-        let data: *mut AnyObject = msg_send![AnyClass::get(c"NSData").unwrap(), dataWithBytes: png.as_ptr() as *const std::ffi::c_void, length: png.len()];
-        let image: *mut AnyObject = msg_send![AnyClass::get(c"UIImage").unwrap(), imageWithData: data, scale: f64::from(SCALE)];
-        // 2 = UIImageRenderingModeAlwaysTemplate
+        use std::ptr::{null, null_mut};
+        let bytes = pixmap.data();
+        let data = CFDataCreate(null(), bytes.as_ptr(), bytes.len() as isize);
+        if data.is_null() { return null_mut(); }
+        let provider = CGDataProviderCreateWithCFData(data);
+        CFRelease(data);
+        if provider.is_null() { return null_mut(); }
+        let space = CGColorSpaceCreateDeviceRGB();
+        if space.is_null() { CGDataProviderRelease(provider); return null_mut(); }
+        // tiny-skia 的内存顺序是预乘 RGBA：32Big | PremultipliedLast。
+        let side = side as usize;
+        let cg = CGImageCreate(side, side, 8, 32, side * 4, space, (4 << 12) | 1, provider, null(), true, 0);
+        CGColorSpaceRelease(space);
+        CGDataProviderRelease(provider);
+        if cg.is_null() { return null_mut(); }
+        let image: *mut AnyObject = msg_send![AnyClass::get(c"UIImage").unwrap(), imageWithCGImage: cg, scale: f64::from(SCALE), orientation: 0isize];
+        CGImageRelease(cg);
+        if image.is_null() { return null_mut(); }
         msg_send![image, imageWithRenderingMode: 2isize]
     }
+}
+
+use std::ffi::c_void;
+#[repr(C)] struct CGImage { _private: [u8; 0] }
+unsafe impl RefEncode for CGImage { const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGImage", &[])); }
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFDataCreate(allocator: *const c_void, bytes: *const u8, len: isize) -> *const c_void;
+    fn CFRelease(value: *const c_void);
+}
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGDataProviderCreateWithCFData(data: *const c_void) -> *mut c_void;
+    fn CGDataProviderRelease(provider: *mut c_void);
+    fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
+    fn CGColorSpaceRelease(space: *mut c_void);
+    fn CGImageCreate(w: usize, h: usize, component: usize, bits: usize, stride: usize, space: *mut c_void, info: u32, provider: *mut c_void, decode: *const f64, interpolate: bool, intent: i32) -> *mut CGImage;
+    fn CGImageRelease(image: *mut CGImage);
 }

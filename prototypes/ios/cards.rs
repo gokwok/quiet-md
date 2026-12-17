@@ -27,10 +27,11 @@ pub enum Kind { Soul, Memory }
 
 #[derive(Clone, PartialEq, Debug)]
 struct Look { kind: Kind, dark: bool, still: bool, w: f64, h: f64 }
-struct Card { key: &'static str, view: *mut AnyObject, date: *mut AnyObject, look: Option<Look>, text: String, seen: bool, shown: bool }
+struct Card { frame: Option<CGRect>, key: &'static str, view: *mut AnyObject, date: *mut AnyObject, look: Option<Look>, text: String, seen: bool, shown: bool }
 
 thread_local! {
     static CARDS: RefCell<Vec<Card>> = const { RefCell::new(Vec::new()) };
+    static HOST_FRAME: Cell<Option<CGRect>> = const { Cell::new(None) };
     static HOST: Cell<*mut AnyObject> = const { Cell::new(std::ptr::null_mut()) };
     static ALLOWED: Cell<bool> = const { Cell::new(false) };
     static GRAIN: Cell<*mut AnyObject> = const { Cell::new(std::ptr::null_mut()) };
@@ -57,7 +58,28 @@ pub fn slot(key: &'static str, kind: Kind, date: String) -> impl IntoElement {
     canvas(move |bounds, window, _| place(key, kind, date, bounds, window), |_, _, _, _| {}).absolute().inset_0()
 }
 
-fn still() -> bool { unsafe extern "C" { fn UIAccessibilityIsReduceMotionEnabled() -> bool; } unsafe { UIAccessibilityIsReduceMotionEnabled() } }
+fn still() -> bool {
+    unsafe extern "C" {
+        fn UIAccessibilityIsReduceMotionEnabled() -> bool;
+        static UIAccessibilityReduceMotionStatusDidChangeNotification: *mut AnyObject;
+    }
+    // 两张卡片共用，系统设置改变时在主队列上失效。
+    thread_local! {
+        static STILL: Cell<Option<bool>> = const { Cell::new(None) };
+        static OBSERVER: objc2::rc::Retained<AnyObject> = unsafe {
+            let center: *mut AnyObject = msg_send![class(c"NSNotificationCenter"), defaultCenter];
+            let main: *mut AnyObject = msg_send![class(c"NSOperationQueue"), mainQueue];
+            let changed = block2::RcBlock::new(|_: *mut AnyObject| STILL.with(|s| s.set(None)));
+            msg_send![center, addObserverForName: UIAccessibilityReduceMotionStatusDidChangeNotification, object: std::ptr::null_mut::<AnyObject>(), queue: main, usingBlock: &*changed]
+        };
+    }
+    STILL.with(|s| s.get().unwrap_or_else(|| {
+        OBSERVER.with(|_| {});
+        let value = unsafe { UIAccessibilityIsReduceMotionEnabled() };
+        s.set(Some(value));
+        value
+    }))
+}
 fn class(name: &std::ffi::CStr) -> &'static AnyClass { AnyClass::get(name).unwrap() }
 fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect { CGRect::new(CGPoint::new(x, y), CGSize::new(w, h)) }
 
@@ -77,7 +99,8 @@ fn place(key: &'static str, kind: Kind, date: String, bounds: Bounds<Pixels>, wi
             let _: () = msg_send![parent, insertSubview: host, atIndex: 0isize];
             HOST.with(|h| h.set(host));
         }
-        let _: () = msg_send![host, setFrame: rect(0., top, f64::from(view_size.width), (f64::from(view_size.height) - top).max(0.))];
+        let frame = rect(0., top, f64::from(view_size.width), (f64::from(view_size.height) - top).max(0.));
+        if HOST_FRAME.with(|f| f.replace(Some(frame))) != Some(frame) { let _: () = msg_send![host, setFrame: frame]; }
         CARDS.with(|c| {
             let mut cards = c.borrow_mut();
             let ix = match cards.iter().position(|c| c.key == key) {
@@ -87,14 +110,15 @@ fn place(key: &'static str, kind: Kind, date: String, bounds: Bounds<Pixels>, wi
                     let _: () = msg_send![view, setUserInteractionEnabled: false];
                     let _: () = msg_send![view, setHidden: true];
                     let _: () = msg_send![host, addSubview: view];
-                    cards.push(Card { key, view, date: std::ptr::null_mut(), look: None, text: String::new(), seen: false, shown: false });
+                    cards.push(Card { frame: None, key, view, date: std::ptr::null_mut(), look: None, text: String::new(), seen: false, shown: false });
                     cards.len() - 1
                 }
             };
             let card = &mut cards[ix];
             card.seen = true;
             let (x, y, w, h) = (f64::from(bounds.origin.x), f64::from(bounds.origin.y) - top, f64::from(bounds.size.width), f64::from(bounds.size.height));
-            let _: () = msg_send![card.view, setFrame: rect(x, y, w, h)];
+            let frame = rect(x, y, w, h);
+            if card.frame != Some(frame) { card.frame = Some(frame); let _: () = msg_send![card.view, setFrame: frame]; }
             let look = Look { kind, dark: crate::theme::dark(), still: still(), w: (w * 2.).round() / 2., h: (h * 2.).round() / 2. };
             if card.look.as_ref() != Some(&look) && w > 1. && h > 1. {
                 card.date = build(card.view, &look);

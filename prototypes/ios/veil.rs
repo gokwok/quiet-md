@@ -10,11 +10,12 @@ use objc2::runtime::{AnyClass, AnyObject};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-struct Veil { view: *mut AnyObject, glass: *mut AnyObject, frost: *mut AnyObject, smoke: *mut AnyObject, milk: *mut AnyObject, haze: *mut AnyObject, rim: *mut AnyObject, title: *mut AnyObject, sub: *mut AnyObject, frame: Bounds<Pixels>, dark: Option<bool>, home: bool, wash: Option<Hsla>, centered: bool, text: (String, String), shown: bool }
+struct Caption { frame: Bounds<Pixels>, title: String, folder: String, icon: Option<String>, ink: Hsla, sub: Hsla, centered: bool }
+struct Veil { view: *mut AnyObject, glass: *mut AnyObject, frost: *mut AnyObject, smoke: *mut AnyObject, milk: *mut AnyObject, haze: *mut AnyObject, rim: *mut AnyObject, title: *mut AnyObject, sub: *mut AnyObject, frame: Bounds<Pixels>, dark: Option<bool>, home: bool, wash: Option<Hsla>, text: Option<Caption>, shown: bool }
 thread_local! { static VEIL: RefCell<Option<Veil>> = const { RefCell::new(None) }; }
 /// 首页左上角的空间头像（系统视图：外框、图片、上次的样子）。
 /// `blur`：同一个头像（立起来的那张图）的高斯模糊版，过渡完露面时先是它、再化成清楚的（`reveal`）。
-struct Avatar { view: *mut AnyObject, img: *mut AnyObject, key: String, blur: *mut AnyObject, shown: bool }
+struct Avatar { view: *mut AnyObject, img: *mut AnyObject, parent: *mut AnyObject, frame: Option<Bounds<Pixels>>, key: Option<std::path::PathBuf>, blurred: bool, blur: *mut AnyObject, shown: bool }
 thread_local! { static AVATAR: RefCell<Option<Avatar>> = const { RefCell::new(None) }; }
 // 系统头像已经连着显示了几帧（藏起时归零）。
 thread_local! { static AVATAR_FRAMES: Cell<u32> = const { Cell::new(0) }; }
@@ -35,7 +36,7 @@ pub fn band() -> Option<*mut AnyObject> { VEIL.with(|v| v.borrow().as_ref().filt
 pub fn begin(on: bool, window: &Window) {
     ON.with(|o| o.set(on));
     SEEN.with(|s| s.set((false, false, false)));
-    if !on { VEIL.with(|v| if let Some(veil) = v.borrow_mut().as_mut() { unsafe {
+    if !on { VEIL.with(|v| if let Some(veil) = v.borrow_mut().as_mut() && veil.shown { unsafe {
         let layer: *mut AnyObject = msg_send![veil.view, layer];
         let _: () = msg_send![layer, removeAllAnimations];
         let _: () = msg_send![veil.view, setAlpha: 0f64];
@@ -50,7 +51,7 @@ pub fn begin(on: bool, window: &Window) {
         }); }
         VEIL.with(|v| if let Some(veil) = v.borrow_mut().as_mut() { unsafe {
             if !band && veil.shown { veil.shown = false; fade(veil.view, 0.); }
-            if !title && !veil.text.0.is_empty() { veil.text = Default::default(); fade(veil.title, 0.); fade(veil.sub, 0.); }
+            if !title && veil.text.as_ref().is_some_and(|t| !t.title.is_empty()) { veil.text = None; fade(veil.title, 0.); fade(veil.sub, 0.); }
         } });
     });
 }
@@ -86,7 +87,7 @@ pub fn home_header(scroll: &ScrollHandle, title: SharedString, avatar: Option<(B
         let title_end = px(super::hub::TOP_GAP + (super::LARGE_TITLE_H + super::LARGE_TITLE_SIZE) / 2.);
         VEIL.with(|v| if let Some(veil) = v.borrow_mut().as_mut() { unsafe {
             if offset <= px(1.) && veil.shown { veil.shown = false; fade(veil.view, 0.); }
-            if offset < title_end && !veil.text.0.is_empty() { veil.text = Default::default(); fade(veil.title, 0.); fade(veil.sub, 0.); }
+            if offset < title_end && veil.text.as_ref().is_some_and(|t| !t.title.is_empty()) { veil.text = None; fade(veil.title, 0.); fade(veil.sub, 0.); }
         } });
         if offset <= px(1.) { return; }
         place(bounds, crate::theme::dark(), true, window);
@@ -107,7 +108,7 @@ pub fn page_header(scroll: &ScrollHandle, title: SharedString) -> impl IntoEleme
         if offset <= px(1.) {
             VEIL.with(|v| if let Some(veil) = v.borrow_mut().as_mut() { unsafe {
                 if veil.shown { veil.shown = false; fade(veil.view, 0.); }
-                if !veil.text.0.is_empty() { veil.text = Default::default(); fade(veil.title, 0.); fade(veil.sub, 0.); }
+                if veil.text.as_ref().is_some_and(|t| !t.title.is_empty()) { veil.text = None; fade(veil.title, 0.); fade(veil.sub, 0.); }
             } });
             return;
         }
@@ -210,7 +211,7 @@ fn place(frame: Bounds<Pixels>, dark: bool, home: bool, window: &Window) {
                 let _: () = msg_send![content, addSubview: l];
                 l
             };
-            *slot = Some(Veil { view, glass: material, frost, smoke, milk, haze, rim, title: make(15., 0.3), sub: make(11., 0.), frame: Bounds::default(), dark: None, home: false, wash: None, centered: false, text: Default::default(), shown: false });
+            *slot = Some(Veil { view, glass: material, frost, smoke, milk, haze, rim, title: make(15., 0.3), sub: make(11., 0.), frame: Bounds::default(), dark: None, home: false, wash: None, text: None, shown: false });
         }
         let veil = slot.as_mut().unwrap();
         if veil.frame != frame || veil.dark != Some(dark) || veil.home != home {
@@ -261,7 +262,7 @@ fn write_avatar(frame: Bounds<Pixels>, image: Option<&std::path::Path>, color: H
         let mut slot = slot.borrow_mut();
         if slot.is_none() {
             let view: *mut AnyObject = msg_send![AnyClass::get(c"UIView").unwrap(), new];
-            let _: () = msg_send![view, setClipsToBounds: true];
+            let _: () = msg_send![view, setClipsToBounds: false];
             let _: () = msg_send![view, setUserInteractionEnabled: false];
             let img: *mut AnyObject = msg_send![AnyClass::get(c"UIImageView").unwrap(), new];
             // 2 = UIViewContentModeScaleAspectFill，同 `ObjectFit::Cover`。
@@ -272,42 +273,59 @@ fn write_avatar(frame: Bounds<Pixels>, image: Option<&std::path::Path>, color: H
             let _: () = msg_send![blur, setUserInteractionEnabled: false];
             let _: () = msg_send![blur, setAlpha: 0f64];
             let _: () = msg_send![parent, addSubview: blur];
-            *slot = Some(Avatar { view, img, key: String::new(), blur, shown: false });
+            *slot = Some(Avatar { view, img, parent, frame: None, key: None, blurred: false, blur, shown: false });
         }
         let a = slot.as_mut().unwrap();
         // 带子后建时会插到最底下，头像总在它上面；这里只保证还在浮层里。
-        let sup: *mut AnyObject = msg_send![a.view, superview];
-        if sup != parent { let _: () = msg_send![parent, addSubview: a.view]; let _: () = msg_send![parent, addSubview: a.blur]; }
-        // 头像是立起来的样子（`tilt`）：一张已经转好角度、带影子的图，比头像四周各大 `tilt::PAD`。和 GPUI 那份同一张图。
+        if a.parent != parent {
+            let _: () = msg_send![parent, addSubview: a.view];
+            let _: () = msg_send![parent, addSubview: a.blur];
+            a.parent = parent;
+        }
+        // 头像是立起来的样子（`tilt`），四周各多出 `tilt::PAD`。
         let size = f64::from(frame.size.width);
-        let pad = size * f64::from(super::tilt::PAD);
-        let outer = CGRect::new(CGPoint::new(f64::from(frame.origin.x) - pad, f64::from(frame.origin.y) - pad), CGSize::new(size + pad * 2., size + pad * 2.));
-        let _: () = msg_send![a.view, setClipsToBounds: false];
-        let _: () = msg_send![a.view, setFrame: outer];
-        let _: () = msg_send![a.img, setFrame: CGRect::new(CGPoint::new(0., 0.), outer.size)];
+        let resized = a.frame.is_none_or(|old| old.size.width != frame.size.width);
+        if a.frame != Some(frame) {
+            a.frame = Some(frame);
+            let pad = size * f64::from(super::tilt::PAD);
+            let outer = CGRect::new(CGPoint::new(f64::from(frame.origin.x) - pad, f64::from(frame.origin.y) - pad), CGSize::new(size + pad * 2., size + pad * 2.));
+            let _: () = msg_send![a.view, setFrame: outer];
+            if resized { let _: () = msg_send![a.img, setFrame: CGRect::new(CGPoint::new(0., 0.), outer.size)]; }
+            let _: () = msg_send![a.blur, setFrame: outer];
+        }
         let tilted = super::tilt::image(image, color, frame.size.width.into(), super::tilt::ANGLE);
-        let key = format!("{size}{}", tilted.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
-        if a.key != key {
-            a.key = key;
-            let picture: *mut AnyObject = match &tilted {
+        if resized || a.key != tilted {
+            a.key = tilted;
+            let picture: *mut AnyObject = match &a.key {
                 Some(p) => msg_send![AnyClass::get(c"UIImage").unwrap(), imageWithContentsOfFile: ns_string(&p.to_string_lossy())],
                 None => std::ptr::null_mut(),
             };
             let _: () = msg_send![a.img, setImage: picture];
-            let clear: *mut AnyObject = msg_send![AnyClass::get(c"UIColor").unwrap(), clearColor];
-            let _: () = msg_send![a.view, setBackgroundColor: clear];
-            let _: () = msg_send![a.blur, setImage: blur_image(picture)];
+            if a.blurred {
+                let _: () = msg_send![a.blur, setImage: std::ptr::null_mut::<AnyObject>()];
+                a.blurred = false;
+            }
         }
-        let _: () = msg_send![a.blur, setFrame: outer];
-        let _: () = msg_send![a.view, setHidden: false];
+        if !a.shown { let _: () = msg_send![a.view, setHidden: false]; }
         // 返回首页（照 Craft）：页面一动，返回键先很快散掉，这里稍晚一点从一团模糊里清楚起来，不是一下出现。
         if !std::mem::replace(&mut a.shown, true) && (super::shot::sliding() || super::shot::just_slid()) { reveal(a); }
     });
     AVATAR_FRAMES.with(|f| f.set(f.get().saturating_add(1)));
 }
 
+// 平常只画清晰版。只有下面两段动画会让模糊版露面。
+unsafe fn prepare_blur(a: &mut Avatar) {
+    if a.blurred { return; }
+    unsafe {
+        let picture: *mut AnyObject = msg_send![a.img, image];
+        let blur = blur_image(picture);
+        if !blur.is_null() { let _: () = msg_send![a.blur, setImage: blur]; a.blurred = true; }
+    }
+}
+
 /// 头像从模糊到清楚：模糊版先浮出来再淡掉，清楚的那个同时淡入（都晚 `DELAY` 开始，让返回键先走）。
-unsafe fn reveal(a: &Avatar) {
+unsafe fn reveal(a: &mut Avatar) {
+    unsafe { prepare_blur(a); }
     const DELAY: f64 = 0.05;
     const DUR: f64 = 0.3;
     unsafe {
@@ -341,7 +359,8 @@ unsafe fn reveal(a: &Avatar) {
     }
 }
 /// 反过来：化成一团模糊散掉，散完还没被叫回来才真的藏起。
-unsafe fn conceal(a: &Avatar) {
+unsafe fn conceal(a: &mut Avatar) {
+    unsafe { prepare_blur(a); }
     unsafe {
         let array = |vs: &[f64]| -> *mut AnyObject {
             let list: *mut AnyObject = msg_send![AnyClass::get(c"NSMutableArray").unwrap(), array];
@@ -395,8 +414,10 @@ unsafe fn blur_image(picture: *mut AnyObject) -> *mut AnyObject {
         let radius: *mut AnyObject = msg_send![AnyClass::get(c"NSNumber").unwrap(), numberWithDouble: 4. * scale];
         let _: () = msg_send![filter, setValue: radius, forKey: ns_string("inputRadius")];
         let output: *mut AnyObject = msg_send![filter, outputImage];
-        let context: *mut AnyObject = msg_send![AnyClass::get(c"CIContext").unwrap(), context];
-        let out: *mut CGImage = msg_send![context, createCGImage: output, fromRect: extent];
+        thread_local! {
+            static CONTEXT: objc2::rc::Retained<AnyObject> = unsafe { msg_send![AnyClass::get(c"CIContext").unwrap(), context] };
+        }
+        let out: *mut CGImage = CONTEXT.with(|context| msg_send![&**context, createCGImage: output, fromRect: extent]);
         if out.is_null() { return std::ptr::null_mut(); }
         let image: *mut AnyObject = msg_send![AnyClass::get(c"UIImage").unwrap(), imageWithCGImage: out, scale: scale, orientation: 0isize];
         CGImageRelease(out);
@@ -410,36 +431,43 @@ fn write(frame: Bounds<Pixels>, title: &str, folder: &str, icon: Option<&str>, i
     VEIL.with(|v| unsafe {
         let mut slot = v.borrow_mut();
         let Some(veil) = slot.as_mut() else { return; };
-        let (x, w) = (f64::from(frame.origin.x - veil.frame.origin.x), f64::from(frame.size.width));
-        let y = f64::from(frame.origin.y - veil.frame.origin.y);
-        // 首页标题和「文件夹」共用字号，系统粗体对应 GPUI 的 FontWeight::BOLD。
-        if veil.centered != centered {
-            veil.centered = centered;
+        let frame = Bounds::new(frame.origin - veil.frame.origin, frame.size);
+        let icon = icon.filter(|_| !folder.is_empty());
+        let old = veil.text.as_ref();
+        let align = old.is_none_or(|t| t.centered != centered);
+        let layout = align || old.is_none_or(|t| t.frame != frame || t.folder.is_empty() != folder.is_empty());
+        let title_changed = old.is_none_or(|t| t.title != title);
+        let folder_changed = old.is_none_or(|t| t.folder != folder || t.icon.as_deref() != icon);
+        let ink_changed = old.is_none_or(|t| t.ink != ink);
+        let sub_changed = old.is_none_or(|t| t.sub != sub);
+        if !(layout || title_changed || folder_changed || ink_changed || sub_changed) { return; }
+        if align {
             let (size, weight) = if centered { (f64::from(super::hub::SECTION_TITLE_SIZE), 0.4) } else { (15., 0.3) };
             let font: *mut AnyObject = msg_send![AnyClass::get(c"UIFont").unwrap(), systemFontOfSize: size, weight: weight];
             let _: () = msg_send![veil.title, setFont: font];
+            let _: () = msg_send![veil.title, setTextAlignment: if centered { 1isize } else { 0isize }];
+            let _: () = msg_send![veil.sub, setTextAlignment: if centered { 1isize } else { 0isize }];
         }
-        let height = if centered { f64::from(super::hub::SECTION_TITLE_LINE) } else { 20. };
-        let (ty, sy) = if folder.is_empty() { (y + (34. - height) / 2., y + 27.) } else { (y, y + 20.) };
-        let _: () = msg_send![veil.title, setFrame: CGRect::new(CGPoint::new(x, ty), CGSize::new(w, height))];
-        let _: () = msg_send![veil.sub, setFrame: CGRect::new(CGPoint::new(x, sy), CGSize::new(w, 14.))];
-        let _: () = msg_send![veil.title, setTextAlignment: if centered { 1isize } else { 0isize }];
-        let _: () = msg_send![veil.sub, setTextAlignment: if centered { 1isize } else { 0isize }];
-        let _: () = msg_send![veil.title, setTextColor: super::glass::ui_color(ink)];
-        // 文件夹那一行带图标时，图标是按这一行的颜色画好的：颜色变了（换了背景）也要重写。
-        let icon = icon.filter(|_| !folder.is_empty());
-        let key = match icon { Some(i) => format!("{i}|{folder}|{sub:?}"), None => folder.to_string() };
-        if icon.is_none() { let _: () = msg_send![veil.sub, setTextColor: super::glass::ui_color(sub)]; }
-        if veil.text.0 != title || veil.text.1 != key {
-            let fresh = veil.text.0.is_empty();
-            veil.text = (title.to_string(), key);
-            let _: () = msg_send![veil.title, setText: ns_string(title)];
-            match icon {
-                Some(icon) => sub_with_icon(veil.sub, icon, folder, sub),
-                None => { let _: () = msg_send![veil.sub, setText: ns_string(folder)]; }
-            }
-            if fresh { fade(veil.title, 1.); fade(veil.sub, 1.); }
+        if layout {
+            let (x, y, w) = (f64::from(frame.origin.x), f64::from(frame.origin.y), f64::from(frame.size.width));
+            let height = if centered { f64::from(super::hub::SECTION_TITLE_LINE) } else { 20. };
+            let (ty, sy) = if folder.is_empty() { (y + (34. - height) / 2., y + 27.) } else { (y, y + 20.) };
+            let _: () = msg_send![veil.title, setFrame: CGRect::new(CGPoint::new(x, ty), CGSize::new(w, height))];
+            let _: () = msg_send![veil.sub, setFrame: CGRect::new(CGPoint::new(x, sy), CGSize::new(w, 14.))];
         }
+        if ink_changed { let _: () = msg_send![veil.title, setTextColor: super::glass::ui_color(ink)]; }
+        if title_changed { let _: () = msg_send![veil.title, setText: ns_string(title)]; }
+        if let Some(icon) = icon {
+            if folder_changed || sub_changed { sub_with_icon(veil.sub, icon, folder, sub); }
+        } else {
+            if sub_changed || old.is_some_and(|t| t.icon.is_some()) { let _: () = msg_send![veil.sub, setTextColor: super::glass::ui_color(sub)]; }
+            if folder_changed { let _: () = msg_send![veil.sub, setText: ns_string(folder)]; }
+        }
+        if old.is_none_or(|t| t.title.is_empty()) && (!title.is_empty() || !folder.is_empty()) { fade(veil.title, 1.); fade(veil.sub, 1.); }
+        let text = veil.text.get_or_insert_with(|| Caption { frame, title: String::new(), folder: String::new(), icon: None, ink, sub, centered });
+        if title_changed { title.clone_into(&mut text.title); }
+        if folder_changed { folder.clone_into(&mut text.folder); text.icon = icon.map(str::to_owned); }
+        (text.frame, text.ink, text.sub, text.centered) = (frame, ink, sub, centered);
     });
 }
 

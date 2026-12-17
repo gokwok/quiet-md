@@ -596,6 +596,27 @@ unsafe fn image_view(parent: *mut AnyObject, frame: CGRect, image: *mut AnyObjec
     }
 }
 
+// 调整面板时同一批图会反复用到。只留最近用过的，读不到的下次再试。
+unsafe fn file_image(path: &str) -> *mut AnyObject {
+    use objc2::rc::Retained;
+    thread_local! { static FILES: RefCell<Vec<(String, Retained<AnyObject>)>> = const { RefCell::new(Vec::new()) }; }
+    FILES.with(|files| unsafe {
+        let mut files = files.borrow_mut();
+        if let Some(i) = files.iter().rposition(|(p, _)| p == path) {
+            let item = files.remove(i);
+            let image = Retained::as_ptr(&item.1).cast_mut();
+            files.push(item);
+            return image;
+        }
+        let image: *mut AnyObject = msg_send![AnyClass::get(c"UIImage").unwrap(), imageWithContentsOfFile: ns_string(path)];
+        if let Some(owned) = Retained::retain(image) {
+            if files.len() >= 64 { let _ = Retained::autorelease_ptr(files.remove(0).1); }
+            files.push((path.to_owned(), owned));
+        }
+        image
+    })
+}
+
 /// 把一块填上，按 `radius` 剪圆角。
 unsafe fn fill(parent: *mut AnyObject, frame: CGRect, f: &Fill, radius: f64) -> *mut AnyObject {
     unsafe {
@@ -611,7 +632,7 @@ unsafe fn fill(parent: *mut AnyObject, frame: CGRect, f: &Fill, radius: f64) -> 
                 gradient(parent, frame, &[*a, *b], from, to, radius)
             }
             Fill::Image(path) => {
-                let image: *mut AnyObject = msg_send![AnyClass::get(c"UIImage").unwrap(), imageWithContentsOfFile: ns_string(path)];
+                let image = file_image(path);
                 // 2 = UIViewContentModeScaleAspectFill
                 let v = image_view(parent, frame, image, 2);
                 round(v, radius);
@@ -620,14 +641,13 @@ unsafe fn fill(parent: *mut AnyObject, frame: CGRect, f: &Fill, radius: f64) -> 
             Fill::Tape(path) => {
                 let v = plain(parent, frame);
                 round(v, radius);
-                let class = AnyClass::get(c"UIImage").unwrap();
-                let mut image: *mut AnyObject = msg_send![class, imageWithContentsOfFile: ns_string(path)];
+                let mut image = file_image(path);
                 if !image.is_null() {
                     let mut size: CGSize = msg_send![image, size];
                     if frame.size.width * size.height > frame.size.height * size.width
                         && let Some(wrapped) = super::washi::repeat_texture(std::path::Path::new(path))
                     {
-                        let continuous: *mut AnyObject = msg_send![class, imageWithContentsOfFile: ns_string(&wrapped.to_string_lossy())];
+                        let continuous = file_image(&wrapped.to_string_lossy());
                         if !continuous.is_null() { image = continuous; size = msg_send![image, size]; }
                     }
                     let spans = super::washi::tile_spans(frame.size.width, frame.size.height, size.width, size.height);
