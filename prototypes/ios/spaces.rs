@@ -268,6 +268,7 @@ pub fn switcher(w: &Workspace, cx: &mut Context<Workspace>) -> Option<AnyElement
 
 /// 应用自己的 iCloud 文件夹（容器里的 `Documents`，在 iCloud 云盘里显示成应用名的文件夹）。没有就是空：
 /// 没登录 iCloud、关了 iCloud 云盘，或者签名里没有 iCloud 容器的权限。
+/// 注意：`URLForUbiquityContainerIdentifier:` 会阻塞等待 `bird` XPC，冷启动时走 `resolve_icloud`。
 pub fn icloud_container() -> Option<std::path::PathBuf> {
     unsafe {
         let fm: *mut AnyObject = msg_send![AnyClass::get(c"NSFileManager")?, defaultManager];
@@ -279,6 +280,75 @@ pub fn icloud_container() -> Option<std::path::PathBuf> {
         if utf8.is_null() { return None; }
         Some(std::path::PathBuf::from(std::ffi::CStr::from_ptr(utf8).to_string_lossy().into_owned()).join("Documents"))
     }
+}
+
+const ICLOUD_CACHE_KEY: &str = "quiet_md_icloud_container_path";
+
+fn cached_icloud_container() -> Option<std::path::PathBuf> {
+    unsafe {
+        let ud: *mut AnyObject = msg_send![AnyClass::get(c"NSUserDefaults")?, standardUserDefaults];
+        let k = std::ffi::CString::new(ICLOUD_CACHE_KEY).ok()?;
+        let ns_key: *mut AnyObject = msg_send![AnyClass::get(c"NSString")?, stringWithUTF8String: k.as_ptr()];
+        let val: *mut AnyObject = msg_send![ud, stringForKey: ns_key];
+        if val.is_null() { return None; }
+        let utf8: *const std::ffi::c_char = msg_send![val, UTF8String];
+        if utf8.is_null() { return None; }
+        let p = std::path::PathBuf::from(std::ffi::CStr::from_ptr(utf8).to_string_lossy().into_owned());
+        p.is_dir().then_some(p)
+    }
+}
+
+fn store_icloud_container(path: Option<&std::path::Path>) {
+    unsafe {
+        let Some(ud_cls) = AnyClass::get(c"NSUserDefaults") else { return; };
+        let Some(ns_cls) = AnyClass::get(c"NSString") else { return; };
+        let ud: *mut AnyObject = msg_send![ud_cls, standardUserDefaults];
+        let Ok(k) = std::ffi::CString::new(ICLOUD_CACHE_KEY) else { return; };
+        let ns_key: *mut AnyObject = msg_send![ns_cls, stringWithUTF8String: k.as_ptr()];
+        match path.and_then(|p| std::ffi::CString::new(p.to_string_lossy().as_bytes()).ok()) {
+            Some(v) => {
+                let ns_val: *mut AnyObject = msg_send![ns_cls, stringWithUTF8String: v.as_ptr()];
+                let _: () = msg_send![ud, setObject: ns_val, forKey: ns_key];
+            }
+            None => { let _: () = msg_send![ud, removeObjectForKey: ns_key]; }
+        }
+    }
+}
+
+/// 启动时找到 iCloud 容器并告诉 core：先看 `ubiquityIdentityToken`（Apple 官方声明可安全在主线程调用，O(1)），
+/// 有本机缓存就先用，真实路径在后台线程刷新。没有缓存、空间列表里又有 iCloud 的空间时只能等一次：
+/// 不等的话那个空间会当成不在，打开的就是别的空间或「创建第一个空间」。
+pub fn resolve_icloud() -> Option<std::path::PathBuf> {
+    let signed_in = unsafe {
+        AnyClass::get(c"NSFileManager").is_some_and(|cls| {
+            let fm: *mut AnyObject = msg_send![cls, defaultManager];
+            let token: *mut AnyObject = msg_send![fm, ubiquityIdentityToken];
+            !token.is_null()
+        })
+    };
+    if !signed_in {
+        store_icloud_container(None);
+        fdl_core::spaces::set_icloud_root(None);
+        return None;
+    }
+    let cached = cached_icloud_container();
+    if cached.is_none() && fdl_core::spaces::uses_icloud() {
+        let fresh = icloud_container();
+        store_icloud_container(fresh.as_deref());
+        fdl_core::spaces::set_icloud_root(fresh.clone());
+        return fresh;
+    }
+    // 要在后台线程开始之前设好，免得旧的盖掉它查到的。
+    fdl_core::spaces::set_icloud_root(cached.clone());
+    let cached_clone = cached.clone();
+    std::thread::spawn(move || {
+        let fresh = icloud_container();
+        if fresh != cached_clone {
+            store_icloud_container(fresh.as_deref());
+            fdl_core::spaces::set_icloud_root(fresh);
+        }
+    });
+    cached
 }
 
 /// 系统的 iCloud 搬家（`setUbiquitous:itemAtURL:destinationURL:error:`）：本机 → iCloud 是交给 iCloud 管，反过来是

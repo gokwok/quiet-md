@@ -392,10 +392,11 @@ pub fn restore_space_bookmarks() {
     use base64::Engine;
     let file = bookmark_file();
     let Some(mut all) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<std::collections::HashMap<String, String>>(&b).ok()) else { return; };
-    let registered: std::collections::HashSet<_> = fdl_core::spaces::list().into_iter().map(|s| s.id).collect();
+    if all.is_empty() { return; }
+    let registered: std::collections::HashMap<_, _> = fdl_core::spaces::list().into_iter().map(|s| (s.id, s.root)).collect();
     let mut changed = false;
     for (id, bookmark) in &mut all {
-        if !registered.contains(id) { continue; }
+        let Some(known_root) = registered.get(id) else { continue; };
         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&*bookmark) else { continue; };
         unsafe {
             let data: *mut AnyObject = msg_send![objc2::class!(NSData), dataWithBytes: bytes.as_ptr(), length: bytes.len()];
@@ -405,7 +406,7 @@ pub fn restore_space_bookmarks() {
             let _: bool = msg_send![url, startAccessingSecurityScopedResource];
             let retained: *mut AnyObject = msg_send![url, retain];
             FOLDER_SCOPES.with(|s| s.borrow_mut().push(retained));
-            if let Some(path) = url_path(url) { let _ = fdl_core::spaces::relocate(id, &path); }
+            if let Some(path) = url_path(url) && path != *known_root { let _ = fdl_core::spaces::relocate(id, &path); }
             if stale.as_bool() && let Ok(fresh) = capture_folder(url) { *bookmark = fresh; changed = true; }
         }
     }

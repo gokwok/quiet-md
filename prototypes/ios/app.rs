@@ -73,11 +73,9 @@ pub fn run() {
         unsafe { std::env::set_var("QUIET_MD_HOME", std::env::temp_dir().join(home)); }
     }
     files::restore_space_bookmarks();
-    // 应用自己的 iCloud 文件夹（iCloud 云盘里的「Quiet.md」）：没登录 iCloud、或这个版本没有 iCloud 的权限时为空，
-    // 「存放位置」里的 iCloud 就用不了。要在打开文档库之前知道：iCloud 里的空间的路径靠它解析。
-    let icloud = spaces::icloud_container();
+    // 应用自己的 iCloud 文件夹（iCloud 云盘里的「Quiet.md」）：要在打开文档库之前知道，iCloud 里的空间的路径靠它解析。有缓存时不等 bird XPC。
+    let icloud = spaces::resolve_icloud();
     log::info!("iCloud folder: {}", icloud.as_ref().map_or_else(|| "unavailable".to_string(), |p| p.display().to_string()));
-    fdl_core::spaces::set_icloud_root(icloud);
     // 要打开的空间，或者「创建第一个空间」（`space::prepare`）。冒烟测试用一篇固定的样例笔记，不放「开始指南」。
     crate::space::prepare(sample_library());
     // 设置 › 安全：进后台盖上、回来验证（偏好要在文档库打开后才读得到）。
@@ -85,7 +83,7 @@ pub fn run() {
     crate::logging::write(&format!("library {}", crate::store::Store::root_dir().display()));
     gpui_platform::application().with_assets(crate::assets::Assets).run(|cx| {
         pace::install();
-        crate::editor::math::load_fonts(cx);
+        crate::editor::math::defer_fonts(cx);
         crate::editor::image::init_pictures(cx);
         crate::input::bind_keys(cx);
         crate::editor::keymap::bind_keys(cx);
@@ -119,9 +117,15 @@ pub fn run() {
 }
 
 /// `QUIET_MD_IOS_SAMPLE`：文档库里只放 sample.xml，并直接打开它（冒烟测试）。
-pub fn sample_library() -> bool { std::env::var_os("QUIET_MD_IOS_SAMPLE").is_some() }
+pub fn sample_library() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("QUIET_MD_IOS_SAMPLE").is_some())
+}
 /// `QUIET_MD_IOS_VERIFY_BACKGROUND`：关掉定时保存，只剩进后台时的那一次。
-pub fn background_save_only() -> bool { std::env::var_os("QUIET_MD_IOS_VERIFY_BACKGROUND").is_some() }
+pub fn background_save_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("QUIET_MD_IOS_VERIFY_BACKGROUND").is_some())
+}
 /// 手机上从主页开始；宽屏和冒烟测试直接进最近的文档。
 pub fn starts_in_document(window: &Window) -> bool { !compact(window) || sample_library() }
 
