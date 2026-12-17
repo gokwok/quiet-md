@@ -37,12 +37,16 @@ struct Record {
 #[derive(Clone, Default)]
 pub(super) struct State {
     pub(super) local: PathBuf,
+    pub(super) is_v4: bool,
+    /// Modified time and length of the `format.json` last checked by `check_format`.
+    marker: Option<(std::time::SystemTime, u64)>,
     active: HashSet<String>,
     trash: HashSet<String>,
     metadata: HashMap<String, serde_json::Value>,
     trashed: HashMap<String, serde_json::Value>,
     previews: HashMap<String, Preview>,
     records: HashMap<String, (Option<std::time::SystemTime>, u64, Record)>,
+    trash_records: HashMap<String, (Option<std::time::SystemTime>, u64, Trashed, Preview)>,
     pending: HashMap<String, DownloadState>,
 }
 
@@ -80,6 +84,33 @@ fn changed_json(path: &Path, value: &impl Serialize) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(&value)?;
     if crate::file_io::read(path).ok().as_deref() != Some(&bytes) { write_atomic(path, &bytes)?; }
     Ok(())
+}
+
+/// Device-local state (e.g. `documents.json`) lives outside any synced space:
+/// skip `NSFileCoordinator` and avoid double directory fsync on UI interactions.
+fn write_local_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let mut value = serde_json::to_value(value)?;
+    value.sort_all_objects();
+    let bytes = serde_json::to_vec_pretty(&value)?;
+    if std::fs::read(path).ok().as_deref() == Some(&bytes) { return Ok(()); }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let tmp = PathBuf::from(tmp);
+    let res = (|| -> Result<()> {
+        std::fs::write(&tmp, &bytes)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if res.is_err() { let _ = std::fs::remove_file(&tmp); }
+    res
+}
+
+fn read_local_documents(path: &Path) -> Result<HashMap<String, Meta>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn update_json(path: &Path, update: impl FnOnce(&mut serde_json::Value) -> Result<()>) -> Result<()> {
@@ -121,7 +152,24 @@ pub(super) fn bootstrap_lock(root: &Path) -> Result<WriteLock> {
 
 impl Store {
     pub(super) fn v4(&self) -> bool {
-        reread::<FormatMarker>(&self.root.join("format.json")).is_some_and(|m| m.format == FORMAT)
+        if self.v4_state.borrow().is_v4 { return true; }
+        let yes = reread::<FormatMarker>(&self.root.join("format.json")).is_some_and(|m| m.format == FORMAT);
+        if yes { self.v4_state.borrow_mut().is_v4 = true; }
+        yes
+    }
+
+    /// Refuse to write once a newer build on another device has upgraded the
+    /// space. `format.json` is read again only when its stamp changed; a plain
+    /// stat is enough for that and skips `NSFileCoordinator`.
+    pub(super) fn check_format(&self) -> Result<()> {
+        let path = self.root.join("format.json");
+        let stamp = std::fs::metadata(&path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+        if stamp.is_some() && self.v4_state.borrow().marker == stamp { return Ok(()); }
+        let marker: FormatMarker = serde_json::from_slice(&crate::file_io::read(&path)?)?;
+        anyhow::ensure!(marker.format <= FORMAT, "另一台设备上的新版本 Quiet.md 升级了这个空间，请更新 Quiet.md 后再打开");
+        let mut state = self.v4_state.borrow_mut();
+        state.is_v4 = marker.format == FORMAT; state.marker = stamp;
+        Ok(())
     }
 
     pub(super) fn init_local(&mut self) -> Result<()> {
@@ -129,7 +177,7 @@ impl Store {
         // Tests and harness runs keep *all* their state in their temporary home.
         let base = local_base(&self.root);
         let local = base.join("spaces").join(id);
-        crate::file_io::create_dir_all(&local)?;
+        std::fs::create_dir_all(&local)?;
         self.v4_state.borrow_mut().local = local;
         Ok(())
     }
@@ -140,6 +188,9 @@ impl Store {
         let mut previews = HashMap::new();
         let mut pending = HashMap::new();
         let mut records = HashMap::new();
+        let mut trash_records = HashMap::new();
+        let mut docs_changed = false;
+        let mut trash_changed = false;
         for (id, path) in json_files(&self.root.join("docs"))? {
             let metadata = crate::file_io::metadata(&path).ok();
             let stamp = (metadata.as_ref().and_then(|m| m.modified().ok()), metadata.as_ref().map_or(0, |m| m.len()));
@@ -150,6 +201,7 @@ impl Store {
                 index.insert(id, record.meta);
                 continue;
             }
+            docs_changed = true;
             let state = crate::file_io::download_state(&path);
             if !state.ready() {
                 let _ = crate::file_io::request_download(&path);
@@ -166,35 +218,63 @@ impl Store {
             index.insert(id, meta);
         }
         for (id, path) in json_files(&self.root.join("trash"))? {
+            let metadata = crate::file_io::metadata(&path).ok();
+            let stamp = (metadata.as_ref().and_then(|m| m.modified().ok()), metadata.as_ref().map_or(0, |m| m.len()));
+            let cached = self.v4_state.borrow().trash_records.get(&id).filter(|r| (r.0, r.1) == stamp).map(|r| (r.2.clone(), r.3.clone()));
+            if let Some((t, p)) = cached {
+                trash_records.insert(id.clone(), (stamp.0, stamp.1, t.clone(), p));
+                trash.insert(id, t);
+                continue;
+            }
+            trash_changed = true;
             if !crate::file_io::download_state(&path).ready() {
                 let _ = crate::file_io::request_download(&path);
                 if let Some(t) = self.trash.get(&id) { trash.insert(id, t.clone()); }
                 continue;
             }
-            let mut t: Trashed = serde_json::from_slice(&crate::file_io::read(&path)?)?;
+            let raw: serde_json::Value = serde_json::from_slice(&crate::file_io::read(&path)?)?;
+            let preview: Preview = raw.get("preview").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+            let mut t: Trashed = serde_json::from_value(raw)?;
             t.meta.path = None; t.meta.opened = 0; t.meta.catalogue_closed = true; t.meta.reading = false;
+            trash_records.insert(id.clone(), (stamp.0, stamp.1, t.clone(), preview));
             trash.insert(id, t);
         }
         let state = self.v4_state.get_mut();
-        state.previews = previews; state.pending = pending; state.records = records;
+        state.previews = previews; state.pending = pending; state.records = records; state.trash_records = trash_records;
         let local_path = state.local.join("documents.json");
-        let local: HashMap<String, Meta> = match crate::file_io::read(&local_path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-            Err(e) => return Err(e.into()),
-        };
+        let local = read_local_documents(&local_path)?;
+        let mut local_docs = false;
         for (id, m) in local {
-            if m.local() { index.insert(id, m); }
+            if m.local() { local_docs = true; index.insert(id, m); }
             else if let Some(meta) = index.get_mut(&id).or_else(|| trash.get_mut(&id).map(|t| &mut t.meta)) {
                 meta.opened = m.opened; meta.catalogue_closed = m.catalogue_closed; meta.reading = m.reading;
             }
         }
+        let active_changed = docs_changed || local_docs || index.len() != state.active.len() || index.keys().any(|k| !state.active.contains(k));
+        let trash_set_changed = trash_changed || trash.len() != state.trash.len() || trash.keys().any(|k| !state.trash.contains(k));
         state.active = index.keys().cloned().collect();
         state.trash = trash.keys().cloned().collect();
-        state.metadata = index.iter().map(|(id, m)| (id.clone(), synced(m))).collect();
-        state.trashed = trash.iter().map(|(id, t)| (id.clone(), serde_json::to_value(t).expect("Trashed is JSON"))).collect();
+        if active_changed || state.metadata.len() != index.len() {
+            state.metadata = index.iter().map(|(id, m)| (id.clone(), synced(m))).collect();
+        }
+        if trash_set_changed || state.trashed.len() != trash.len() {
+            state.trashed = trash.iter().map(|(id, t)| (id.clone(), serde_json::to_value(t).expect("Trashed is JSON"))).collect();
+        }
         self.index = index; self.trash = trash;
         Ok(())
+    }
+
+    /// Fast path for updating device-local-only Meta fields (`opened`, `catalogue_closed`, `reading`)
+    /// without re-scanning the entire library or serializing synced records.
+    pub(super) fn save_local_only_v4(&self, id: &str, meta: &Meta) -> Result<()> {
+        let path = self.v4_state.borrow().local.join("documents.json");
+        let mut local = read_local_documents(&path)?;
+        local.insert(id.to_string(), if meta.local() { meta.clone() } else { Meta { opened: meta.opened, catalogue_closed: meta.catalogue_closed, reading: meta.reading, ..Default::default() } });
+        write_local_json(&path, &local)
+    }
+
+    pub(super) fn trash_preview_v4(&self, id: &str) -> Option<(String, Option<String>)> {
+        self.v4_state.borrow().trash_records.get(id).map(|r| (r.3.title.clone(), r.3.icon.clone()))
     }
 
     fn preview_at(&self, id: &str, meta: &Meta, trash: bool) -> Result<Preview> {
@@ -214,7 +294,7 @@ impl Store {
 
     fn write_index_records(&self, index: &HashMap<String, Meta>, adopted: Option<&str>) -> Result<()> {
         let old_local = self.v4_state.borrow().local.join("documents.json");
-        let mut local: HashMap<String, Meta> = optional_json(&old_local)?.unwrap_or_default();
+        let mut local: HashMap<String, Meta> = read_local_documents(&old_local)?;
         // Keep UI state for trashed documents so restoring keeps this device's view.
         local.retain(|id, _| index.contains_key(id) || self.trash.contains_key(id));
         for (id, meta) in index {
@@ -259,7 +339,7 @@ impl Store {
             self.v4_state.borrow_mut().metadata.insert(id.clone(), desired);
         }
         let mut state = self.v4_state.borrow_mut();
-        changed_json(&state.local.join("documents.json"), &local)?;
+        write_local_json(&state.local.join("documents.json"), &local)?;
         for id in state.active.difference(&index.keys().cloned().collect()) {
             let p = self.root.join("docs").join(format!("{id}.json"));
             match crate::file_io::remove_file(p) { Ok(()) => {}, Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}, Err(e) => return Err(e.into()) }
@@ -362,15 +442,21 @@ impl Store {
 
     pub(super) fn list_v4(&mut self) -> Vec<Entry> {
         let _lock = match self.begin_write() { Ok(l) => Some(l), Err(e) => { self.warnings.push(e.to_string()); None } };
+        self.list_v4_current(true)
+    }
+
+    pub(super) fn list_v4_current(&self, check_download: bool) -> Vec<Entry> {
         let mut out = vec![];
+        let previews = &self.v4_state.borrow().previews;
         for (id, meta) in &self.index {
+            let dl = if check_download { self.download_state(id) } else { self.v4_state.borrow().pending.get(id).cloned().unwrap_or(DownloadState::Ready) };
             let preview = if meta.local() {
-                if self.download_state(id).ready() { self.preview_at(id, meta, false).ok() }
+                if dl.ready() { self.preview_at(id, meta, false).ok() }
                 else { Some(Preview { title: self.markdown_title(id), ..Default::default() }) }
-            } else { Some(self.v4_state.borrow().previews.get(id).cloned().unwrap_or_default()) };
+            } else { Some(previews.get(id).cloned().unwrap_or_default()) };
             let Some(preview) = preview else { continue; };
             let Parsed { title, icon, body, reminders, links, tags } = preview.parsed();
-            out.push(Entry { download: self.download_state(id), id: id.clone(), meta: meta.clone(), title: meta.folder.clone().or_else(|| meta.name.clone()).unwrap_or(title), icon, body, reminders, links, tags });
+            out.push(Entry { download: dl, id: id.clone(), meta: meta.clone(), title: meta.folder.clone().or_else(|| meta.name.clone()).unwrap_or(title), icon, body, reminders, links, tags });
         }
         out.sort_by(|a, b| a.id.cmp(&b.id));
         out
@@ -395,17 +481,25 @@ impl Store {
             let cutoff = now().saturating_sub(TRASH_DAYS * 86_400);
             let expired: Vec<_> = self.trash.iter().filter(|(id, t)| t.deleted <= cutoff && (t.meta.folder.is_some() || self.trash_path(id).is_file()))
                 .map(|(id, _)| id.clone()).collect();
+            let mut removed = false;
             for id in expired {
                 let result = if self.trash[&id].meta.folder.is_some() { Ok(()) } else { crate::file_io::remove_file(self.trash_path(&id)) };
-                match result { Ok(()) => { self.trash.remove(&id); }, Err(e) => self.warnings.push(format!("无法清理过期回收站文档 {id}：{e}")) }
+                match result { Ok(()) => { self.trash.remove(&id); removed = true; }, Err(e) => self.warnings.push(format!("无法清理过期回收站文档 {id}：{e}")) }
             }
-            if let Err(e) = self.save_trash() { self.warnings.push(format!("回收站元数据保存失败：{e}")); }
+            if removed && let Err(e) = self.save_trash() { self.warnings.push(format!("回收站元数据保存失败：{e}")); }
         }
+        self.list_trash_v4_current()
+    }
+
+    pub(super) fn list_trash_v4_current(&self) -> Vec<TrashEntry> {
         let mut out = vec![];
+        let cache = &self.v4_state.borrow().trash_records;
         for (id, t) in &self.trash {
             if t.root.as_ref().is_some_and(|r| self.trash.contains_key(r)) { continue; }
-            let preview: Preview = reread::<serde_json::Value>(&self.root.join("trash").join(format!("{id}.json")))
-                .and_then(|v| v.get("preview").cloned()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+            let preview: Preview = cache.get(id).map(|r| r.3.clone()).unwrap_or_else(|| {
+                reread::<serde_json::Value>(&self.root.join("trash").join(format!("{id}.json")))
+                    .and_then(|v| v.get("preview").cloned()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+            });
             out.push(TrashEntry { id: id.clone(), title: t.meta.folder.clone().or_else(|| t.meta.name.clone()).unwrap_or(preview.title),
                 icon: t.meta.folder_icon.clone().or(preview.icon), deleted: t.deleted, parent: t.meta.parent.clone(), folder: t.meta.folder.is_some() });
         }
@@ -414,8 +508,12 @@ impl Store {
     }
 
     /// Keep interrupted writes for recovery, outside the synchronized folder.
+    /// Called during `open_at` under `bootstrap` lock right after `reload_v4`,
+    /// avoiding a redundant full reload.
     pub(super) fn clean_sync_folder(&mut self) -> Result<()> {
-        let _lock = self.begin_write()?;
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.v4_state.borrow().local.join(".lock"))?;
+        f.lock()?;
+        let _lock = WriteLock(f);
         let local = self.v4_state.borrow().local.join("recovered-files");
         for dir in [&self.root, &self.root.join("docs"), &self.root.join("trash")] {
             let entries = match crate::file_io::read_dir(dir) { Ok(e) => e, Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue, Err(e) => return Err(e.into()) };
@@ -424,7 +522,7 @@ impl Store {
                 if !e.file_type()?.is_file() { continue; }
                 let name = e.file_name().to_string_lossy().into_owned();
                 if !(name.ends_with(".tmp") || name.contains(".corrupt-") || matches!(name.as_str(), ".lock" | "index.json.bak" | "index.json" | "index.before-folders.json")) { continue; }
-                crate::file_io::create_dir_all(&local)?;
+                std::fs::create_dir_all(&local)?;
                 let destination = local.join(format!("{}-{name}", uuid::Uuid::new_v4()));
                 write_atomic(&destination, &crate::file_io::read(e.path())?)?;
                 crate::file_io::remove_file(e.path())?;
@@ -472,6 +570,7 @@ impl Store {
             }
         }
         write_atomic(&self.root.join("format.json"), &serde_json::to_vec_pretty(&FormatMarker { format: FORMAT })?)?;
+        self.v4_state.borrow_mut().is_v4 = true;
         Ok(())
     }
 }

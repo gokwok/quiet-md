@@ -50,6 +50,10 @@ static ICLOUD_ROOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(No
 pub fn set_icloud_root(root: Option<PathBuf>) { *ICLOUD_ROOT.lock().unwrap_or_else(|e| e.into_inner()) = root; }
 pub fn icloud_root() -> Option<PathBuf> { ICLOUD_ROOT.lock().unwrap_or_else(|e| e.into_inner()).clone() }
 
+/// Whether any space on this device's list is in the app's iCloud folder:
+/// it cannot be found before `set_icloud_root`.
+pub fn uses_icloud() -> bool { load_registry(&home()).spaces.iter().any(|e| e.path.starts_with(ICLOUD_PREFIX)) }
+
 fn location_of(root: &Path, icloud: Option<&Path>) -> Location {
     let in_drive = root.to_string_lossy().contains("/Mobile Documents/");
     if icloud.is_some_and(|c| root.starts_with(c)) || in_drive { Location::ICloud } else { Location::Local }
@@ -200,9 +204,12 @@ pub fn current() -> Option<Space> { current_in(&home()) }
 
 pub fn current_in(home: &Path) -> Option<Space> {
     let r = registry(home);
-    let all = list_in(home);
-    r.current.as_ref().and_then(|id| all.iter().find(|s| &s.id == id && s.available).cloned())
-        .or_else(|| all.into_iter().find(|s| s.available))
+    if let Some(id) = &r.current
+        && let Some((i, e)) = r.spaces.iter().enumerate().find(|(_, e)| &e.id == id) {
+            let s = space(home, e, i == 0);
+            if s.available { return Some(s); }
+        }
+    r.spaces.iter().enumerate().map(|(i, e)| space(home, e, i == 0)).find(|s| s.available)
 }
 
 pub fn set_current(id: &str) -> Result<()> { set_current_in(&home(), id) }
@@ -280,7 +287,9 @@ fn create_registered(home: &Path, name: &str, folder: Option<&Path>, seed: &dyn 
 pub fn relocate(id: &str, root: &Path) -> Result<()> {
     let home = home(); let mut registry = load_registry(&home);
     let entry = registry.spaces.iter_mut().find(|e| e.id == id).context("找不到这个空间")?;
-    entry.path = relative(&home, root);
+    let next = relative(&home, root);
+    if entry.path == next { return Ok(()); }
+    entry.path = next;
     save_registry(&home, &registry)
 }
 

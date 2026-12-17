@@ -532,6 +532,7 @@ impl Store {
             (load_json(&root.join("index.json"), "文档索引", &mut warnings), load_json(&root.join("trash/index.json"), "回收站索引", &mut warnings))
         } else { (HashMap::new(), HashMap::new()) };
         let mut store = Store { v4_state: Default::default(), file_changes: vec![], root, index, trash, warnings, loaded: Default::default(), copied: Default::default(), parsed: HashMap::new() };
+        store.v4_state.borrow_mut().is_v4 = version == FORMAT;
         store.init_local()?;
         if store.v4() { store.reload_v4()?; }
         else { store.migrate_folders()?; store.migrate_v4()?; }
@@ -641,11 +642,10 @@ impl Store {
         let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.v4_state.borrow().local.join(".lock"))?;
         f.lock()?;
         let lock = WriteLock(f);
-        let marker: FormatMarker = serde_json::from_slice(&crate::file_io::read(self.root.join("format.json"))?)?;
-        anyhow::ensure!(marker.format <= FORMAT, "另一台设备上的新版本 Quiet.md 升级了这个空间，请更新 Quiet.md 后再打开");
+        self.check_format()?;
         // An unreadable index is not judged here (that is `open`'s job): the
         // version in memory is written back unchanged.
-        if self.v4() { self.reload_v4()?; return Ok(lock); }
+        if self.v4_state.borrow().is_v4 { self.reload_v4()?; return Ok(lock); }
         if let Some(index) = reread(&self.root.join("index.json")) { self.index = index; }
         if let Some(trash) = reread(&self.root.join("trash").join("index.json")) { self.trash = trash; }
         Ok(lock)
@@ -661,6 +661,18 @@ impl Store {
 
     fn write_trash(&self, trash: &HashMap<String, Trashed>) -> Result<()> {
         if self.v4() { self.write_trash_v4(trash) } else { save_json(&self.root.join("trash/index.json"), trash) }
+    }
+
+    /// Return currently loaded entries without re-scanning the library (used right after `open`).
+    pub fn list_cached(&mut self) -> Vec<Entry> {
+        if self.v4() { return self.list_v4_current(false); }
+        self.list()
+    }
+
+    /// Return currently loaded trash entries without re-scanning the library (used right after `open`).
+    pub fn list_trash_cached(&mut self) -> Vec<TrashEntry> {
+        if self.v4() { return self.list_trash_v4_current(); }
+        self.list_trash()
     }
 
     /// All documents found on disk. A `.xml` file dropped into `docs/` by hand
@@ -1042,10 +1054,15 @@ impl Store {
     /// folder took along (their `parent` still points at it), so it can be
     /// shown like a folder of the library. Nothing is restored.
     pub fn trash_entries(&self) -> Vec<Entry> {
+        let is_v4 = self.v4();
         self.trash.iter().map(|(id, t)| {
-            let doc = if t.meta.folder.is_some() { None } else { self.load_trashed(id).ok() };
-            let title = t.meta.folder.clone().or_else(|| t.meta.name.clone()).or_else(|| doc.as_ref().map(|d| d.title.text.clone())).unwrap_or_default();
-            let icon = t.meta.folder_icon.clone().or_else(|| doc.as_ref().and_then(|d| d.icon.clone()));
+            let (title, icon) = if is_v4 && let Some((pt, pi)) = self.trash_preview_v4(id) {
+                (t.meta.folder.clone().or_else(|| t.meta.name.clone()).unwrap_or(pt), t.meta.folder_icon.clone().or(pi))
+            } else {
+                let doc = if t.meta.folder.is_some() { None } else { self.load_trashed(id).ok() };
+                (t.meta.folder.clone().or_else(|| t.meta.name.clone()).or_else(|| doc.as_ref().map(|d| d.title.text.clone())).unwrap_or_default(),
+                 t.meta.folder_icon.clone().or_else(|| doc.as_ref().and_then(|d| d.icon.clone())))
+            };
             Entry { download: Default::default(), id: id.clone(), meta: t.meta.clone(), title, icon, body: "".into(), reminders: vec![], links: vec![], tags: vec![] }
         }).collect()
     }
@@ -1198,6 +1215,16 @@ impl Store {
 
     /// Note that `id` was just opened.
     pub fn touch(&mut self, id: &str) -> Option<Meta> {
+        if self.v4() {
+            let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.v4_state.borrow().local.join(".lock")).ok()?;
+            f.lock().ok()?;
+            let _lock = WriteLock(f);
+            let m = self.index.get_mut(id)?;
+            m.opened = now();
+            let m = m.clone();
+            let _ = self.save_local_only_v4(id, &m);
+            return Some(m);
+        }
         let _lock = self.begin_write().ok()?;
         let m = self.index.get_mut(id)?;
         m.opened = now();
