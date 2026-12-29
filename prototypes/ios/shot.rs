@@ -128,13 +128,14 @@ pub(super) fn waiting_for_presentation(frame: u64) -> bool {
 }
 // 拍快照以后：这一帧要等哪一块画布上屏（下面那页第一次连图片都画好的那一帧），和已经画了几帧（钩子装不上时按帧数等）。
 thread_local! { static TARGET: Cell<(Option<u64>, u32)> = const { Cell::new((None, 0)) }; }
-/// 下面那页已经真的在屏幕上了，可以挪开快照。每帧（`below_drawn`）调一次。图片没解码好的最多等 `wait`。
+/// 下面那页已经真的在屏幕上了，可以挪开快照。每帧（`below_drawn`）调一次。
+/// `wait` 只管图片：没解码好的最多等这么久，到了就认这一帧；这一帧上屏总是要等的。很重的页第一帧就画过了 `wait`，
+/// 那时就开始走，滑进来的还是旧页，几帧后才跳成新页（录屏 2026-12-29 21-52-22，点进文件夹）。
 fn below_on_screen(wait: Duration) -> bool {
-    let waited = CAPTURED.with(|c| c.get()).elapsed();
-    if waited >= wait { WAKE.store(0, SeqCst); return true; }
+    let pictures = || CAPTURED.with(|c| c.get()).elapsed() >= wait || pictures_ready();
     let (target, frames) = TARGET.with(|t| t.get());
-    if !presents_watched() { TARGET.with(|t| t.set((target, frames + 1))); return frames + 1 >= 3 && pictures_ready(); }
-    if target.is_none() && !pictures_ready() { return false; }
+    if !presents_watched() { TARGET.with(|t| t.set((target, frames + 1))); return frames + 1 >= 3 && pictures(); }
+    if target.is_none() && !pictures() { return false; }
     let frame = target.unwrap_or_else(|| {
         let frame = next_drawable_number();
         TARGET.with(|t| t.set((Some(frame), frames)));
@@ -214,6 +215,20 @@ thread_local! { static SLIDING: Cell<Option<Instant>> = const { Cell::new(None) 
 // 跟手返回：下面那一页已经画过几帧，和这期间手指滑到的比例（还没交给快照的）。
 thread_local! { static BELOW: Cell<(u32, Option<f32>)> = const { Cell::new((0, None)) }; }
 
+/// 把顶部那条玻璃带拍一份，放进页面快照 `to` 里它原来的位置。
+unsafe fn add_band(to: &AnyObject, metal: *mut AnyObject) {
+    let Some(band) = super::veil::band() else { return };
+    unsafe {
+        let copy: Option<Retained<AnyObject>> = msg_send![band, snapshotViewAfterScreenUpdates: false];
+        let Some(copy) = copy else { return };
+        let at: CGRect = msg_send![band, frame];
+        let parent: *mut AnyObject = msg_send![band, superview];
+        let at: CGRect = if parent.is_null() { at } else { msg_send![parent, convertRect: at, toView: metal] };
+        let _: () = msg_send![&*copy, setFrame: at];
+        let _: () = msg_send![to, addSubview: &*copy];
+    }
+}
+
 /// 要换页了（状态还没变，屏幕上还是这一页）：把这一页拍下来盖在原处。下一帧 `ios::page` 看清了方向：
 /// 是返回就送走（`slide_out`），往里走就垫到新页下面（`push`，从卡片打开的是 `open_zoom`），平级的交叉淡化（`park_page`）。
 /// 没换成页（比如被「先保存」拦下了）在那一帧拿掉（`drop_page`）。
@@ -247,16 +262,7 @@ pub fn capture_page() {
         let _: () = msg_send![&*snap, setFrame: CGRect::new(CGPoint::new(0., 0.), frame.size)];
         let _: () = msg_send![&*clip, addSubview: &*snap];
         super::press::adopt(&clip);
-        if let Some(band) = super::veil::band() {
-            let copy: Option<Retained<AnyObject>> = msg_send![band, snapshotViewAfterScreenUpdates: false];
-            if let Some(copy) = copy {
-                let at: CGRect = msg_send![band, frame];
-                let parent: *mut AnyObject = msg_send![band, superview];
-                let at: CGRect = if parent.is_null() { at } else { msg_send![parent, convertRect: at, toView: metal] };
-                let _: () = msg_send![&*copy, setFrame: at];
-                let _: () = msg_send![&*clip, addSubview: &*copy];
-            }
-        }
+        add_band(&clip, metal);
         let _: () = msg_send![&*holder, addSubview: &*clip];
         let _: () = msg_send![sup, insertSubview: &*holder, aboveSubview: metal];
         // 马上提交：GPUI 下一帧就画新页，Metal 的画面不等 Core Animation 的事务，一画完就上屏；
@@ -947,18 +953,28 @@ pub fn from_card(id: &str) {
     let Some(face) = bitmap(r) else { return };
     unsafe { let layer: *mut AnyObject = msg_send![&*face, layer]; let _: () = msg_send![layer, setCornerRadius: CARD_RADIUS]; let _: () = msg_send![layer, setCornerCurve: ns_string("continuous")]; }
     FACE.with(|f| *f.borrow_mut() = Some((r, face)));
-    let under: Option<Retained<AnyObject>> = metal().and_then(|m| unsafe { msg_send![m, snapshotViewAfterScreenUpdates: false] });
-    if let Some(u) = &under { unsafe { let _: () = msg_send![&**u, setUserInteractionEnabled: false]; } }
-    // 先盖住首页，和 open_zoom 的遮罩一起提交。没换成页（比如被「先保存」拦下）就自动拿掉。
+    // 顶部那条玻璃带也拍进来（同 `capture_page`）：滚到它底下的卡片才不会在放大时露出来。
+    let under: Option<Retained<AnyObject>> = metal().and_then(|m| unsafe {
+        let snap: Option<Retained<AnyObject>> = msg_send![m, snapshotViewAfterScreenUpdates: false];
+        let page: Retained<AnyObject> = msg_send![AnyClass::get(c"UIView").unwrap(), new];
+        let _: () = msg_send![&*page, setUserInteractionEnabled: false];
+        let _: () = msg_send![&*page, addSubview: &*snap?];
+        add_band(&page, m);
+        Some(page)
+    });
+    // 按着的那块先拿掉，它已经拍进上面两张快照里了；再把首页的样子盖在 Metal 上面，马上提交：Metal 一画完就上屏、不等事务，
+    // 留到 `open_zoom` 和遮罩一起提交就晚一两帧，整屏的文档先闪一下（录屏 2026-11-21 07-01-53、2026-12-29 21-52-22）。
+    // `open_zoom` 再把它挪到 Metal 下面垫着。没换成页（比如被「先保存」拦下）就自动拿掉。
+    super::press::drop_now();
     if let (Some(u), Some(metal), Some(sup)) = (&under, metal(), superview()) {
         unsafe {
             let frame: CGRect = msg_send![metal, frame];
             let _: () = msg_send![&**u, setFrame: frame];
             let _: () = msg_send![sup, insertSubview: &**u, aboveSubview: metal];
+            let _: () = msg_send![AnyClass::get(c"CATransaction").unwrap(), flush];
             let _: () = msg_send![&**u, performSelector: objc2::sel!(removeFromSuperview), withObject: std::ptr::null_mut::<AnyObject>(), afterDelay: 0.9f64];
         }
     }
-    super::press::drop_now();
     UNDER.with(|u| *u.borrow_mut() = under);
     OPENING.with(|o| o.set(true));
 }
@@ -1029,6 +1045,7 @@ pub fn open_zoom() -> bool {
             if let Some(h) = &keep_home { let _: () = msg_send![&**h, removeFromSuperview]; }
             if let Some(f) = &keep_face { let _: () = msg_send![&**f, removeFromSuperview]; let _: () = msg_send![&**f, setTransform: scale(1.)]; }
         });
+        super::veil::release();
         // 卡片的样子很快淡掉（约 0.16 秒），露出下面长大的文档，不叠出两份标题。
         if let Some(f) = end_face {
             let fade = RcBlock::new(move || { let _: () = msg_send![f as *mut AnyObject, setAlpha: 0f64]; });

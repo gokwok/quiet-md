@@ -327,7 +327,7 @@ pub(super) fn section(roles: &[Role], cx: &mut Context<Workspace>) -> AnyElement
             match ev.phase {
                 TouchPhase::Started => {
                     let h = row_handle();
-                    if active || !h.bounds().contains(&ev.start_position) { return; }
+                    if active || !h.bounds().contains(&ev.start_position) || crate::ios::veil::covers(ev.start_position) { return; }
                     let left = f32::from(ev.start_position.x - h.bounds().left() - h.offset().x);
                     let k = ((left - PAD) / STEP).floor() as isize - 1;
                     if k < 0 || k as usize >= ids.len() || left - slot(k as usize) > CELL { return; }
@@ -598,7 +598,7 @@ fn script_rows(role: &Role, cx: &mut Context<Workspace>) -> AnyElement {
         .child(div().flex_1().min_w_0().text_size(px(17.)).text_color(row_ink()).child(tr("台词语言", "Line Language")))
         .child(div().flex_none().text_size(px(17.)).text_color(Theme::text_caption()).child(lang_name(&role.lang)))
         .child(ui::icon("chevron-up-down", 16., row_chevron()))
-        .child(menu::button("speech-role-lang-menu", items))
+        .child(menu::page_button("speech-role-lang-menu", items))
         .into_any_element();
     general::titled(Some(tr("台本", "Script")), vec![tags, lang]).into_any_element()
 }

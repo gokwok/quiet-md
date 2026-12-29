@@ -159,7 +159,7 @@ pub fn place_row() -> AnyElement {
             .child(div().pt(px(2.)).text_size(px(14.)).line_height(px(19.)).text_color(Theme::text_caption())
                 .child(tr("助手、预设、图像库和语音角色，所有空间共用。", "Assistants, presets, the image library and voice roles, shared by all spaces."))))
         .child(ui::icon("chevron-up-down", 16., row_chevron()))
-        .child(menu::button("marginai-place-menu", items))
+        .child(menu::page_button("marginai-place-menu", items))
         .into_any_element()
 }
 

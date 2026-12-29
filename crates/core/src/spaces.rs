@@ -54,6 +54,18 @@ pub fn icloud_root() -> Option<PathBuf> { ICLOUD_ROOT.lock().unwrap_or_else(|e| 
 /// it cannot be found before `set_icloud_root`.
 pub fn uses_icloud() -> bool { load_registry(&home()).spaces.iter().any(|e| e.path.starts_with(ICLOUD_PREFIX)) }
 
+/// Whether the space `current` opens can be told before `set_icloud_root`: the one last used is there, and
+/// not in the app's iCloud folder. Otherwise the choice may fall on a space that only shows up once it is set.
+pub fn current_without_icloud() -> bool { current_without_icloud_in(&home()) }
+
+fn current_without_icloud_in(home: &Path) -> bool {
+    let r = load_registry(home);
+    match r.spaces.iter().find(|e| r.current.as_ref() == Some(&e.id)) {
+        Some(e) => !e.path.starts_with(ICLOUD_PREFIX) && is_library(&resolve(home, &e.path)),
+        None => !r.spaces.iter().any(|e| e.path.starts_with(ICLOUD_PREFIX)),
+    }
+}
+
 fn location_of(root: &Path, icloud: Option<&Path>) -> Location {
     let in_drive = root.to_string_lossy().contains("/Mobile Documents/");
     if icloud.is_some_and(|c| root.starts_with(c)) || in_drive { Location::ICloud } else { Location::Local }
@@ -412,6 +424,11 @@ mod tests {
         assert!(load_registry(&home).spaces.iter().any(|e| e.id == s.id && e.path.starts_with(ICLOUD_PREFIX)));
         let moved = list_in(&home).into_iter().find(|x| x.id == s.id).unwrap();
         assert!(moved.available && moved.location == Location::ICloud && moved.root == dest);
+        // Launch waits for iCloud only when the space to open may be in it.
+        set_current_in(&home, &first).unwrap();
+        assert!(current_without_icloud_in(&home));
+        set_current_in(&home, &s.id).unwrap();
+        assert!(!current_without_icloud_in(&home));
         assert_eq!(std::fs::read(dest.join("docs").join("note.txt")).unwrap(), b"hi");
         assert!(move_in(&home, Some(&cloud), &s.id, Location::ICloud, &mv).is_err());
         let back = move_in(&home, Some(&cloud), &s.id, Location::Local, &mv).unwrap();

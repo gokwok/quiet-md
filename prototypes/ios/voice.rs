@@ -805,7 +805,7 @@ fn row(clip: String, info: Option<&Clip>, stale: bool, has_audio: bool, cx: &mut
         .child(div().relative().size(px(28.)).flex().items_center().justify_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(svg().path("editor-icons/ellipsis.svg").size(px(16.)).text_color(Theme::text_placeholder()))
-            .child(menu::button(MORE[n], items)))
+            .child(menu::page_button(MORE[n], items)))
         .into_any_element()
 }
 

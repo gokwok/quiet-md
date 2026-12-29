@@ -100,6 +100,7 @@ fn watcher() -> &'static AnyClass {
 fn down(at: CGPoint) {
     if super::shot::sliding() { drop_now(); return; }
     let p = point(px(at.x as f32), px(at.y as f32));
+    if super::veil::covers(p) { drop_now(); return; }
     // 后报的画在上面。
     let hit = REGIONS.with(|r| {
         let r = r.borrow();

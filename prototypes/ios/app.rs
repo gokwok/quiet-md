@@ -75,16 +75,20 @@ pub fn run() {
         // SAFETY: 还没有别的线程。
         unsafe { std::env::set_var("QUIET_MD_HOME", std::env::temp_dir().join(home)); }
     }
+    // 启动时主线程多半在等 UIKit：字体、显卡、iCloud 和文档库都同时在后台准备。
+    warm::early();
     files::restore_space_bookmarks();
-    // 应用自己的 iCloud 文件夹（iCloud 云盘里的「Quiet.md」）：要在打开文档库之前知道，iCloud 里的空间的路径靠它解析。有缓存时不等 bird XPC。
-    let icloud = spaces::resolve_icloud();
-    log::info!("iCloud folder: {}", icloud.as_ref().map_or_else(|| "unavailable".to_string(), |p| p.display().to_string()));
+    // 应用自己的 iCloud 文件夹（iCloud 云盘里的「Quiet.md」）：iCloud 里的空间的路径靠它解析，要打开的空间在里面时先等到它。
+    let mut icloud = spaces::Icloud::find();
+    if !fdl_core::spaces::current_without_icloud() { icloud.wait(); }
     // 要打开的空间，或者「创建第一个空间」（`space::prepare`）。冒烟测试用一篇固定的样例笔记，不放「开始指南」。
     crate::space::prepare(sample_library());
     // 设置 › 安全：进后台盖上、回来验证（偏好要在文档库打开后才读得到）。
     lock::install();
     crate::logging::write(&format!("library {}", crate::store::Store::root_dir().display()));
-    gpui_platform::application().with_assets(crate::assets::Assets).run(|cx| {
+    let store = std::thread::spawn(crate::store::Store::open);
+    gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx| {
+        warm::home_symbols();
         pace::install();
         crate::editor::math::defer_fonts(cx);
         crate::editor::image::init_pictures(cx);
@@ -97,7 +101,7 @@ pub fn run() {
         crate::settings::sync_dark(cx);
         crate::themes::load(&crate::settings::prefs().theme_id(), false, || cx.text_system().all_font_names());
         crate::shortcuts::init(cx);
-        match crate::shared_store::SharedStore::open() {
+        match store.join().unwrap_or_else(|e| std::panic::resume_unwind(e)).map(crate::shared_store::SharedStore::new) {
             Ok(mut s) => {
                 if sample_library() && s.list().is_empty() {
                     let doc = crate::docxml::parse(include_str!("sample.xml")).expect("parse sample note");
@@ -107,6 +111,7 @@ pub fn run() {
             }
             Err(err) => crate::logging::fatal("无法打开文档库 / Could not open the library", &err),
         }
+        icloud.wait();
         crate::space_sync::init(cx);
         // 系统随时可能结束后台应用：一进后台就把没写完的改动落盘。
         cx.on_app_lifecycle(|phase, cx| {
@@ -1162,7 +1167,7 @@ pub fn search_bar_with(label: impl Into<SharedString>, cx: &mut Context<Workspac
             .text_size(px(15.)).text_color(Theme::text_placeholder())
             .child(search::mode_label())
             .child(crate::ui::icon("chevron-down", 12., Theme::text_placeholder()))
-            .child(menu::button("search-mode", search::mode_items())))
+            .child(menu::page_button("search-mode", search::mode_items())))
         // 记下自己画在哪：点了以后搜索页的输入框从这儿滑上去。
         .child(canvas(|bounds, _, _| search::bar_at(bounds), |_, _, _, _| {}).absolute().inset_0())
         .on_click(cx.listener(|w, _, window, cx| { search::opened(); w.open_search(window, cx) }))
@@ -1233,7 +1238,7 @@ pub fn long_press_layer() -> impl IntoElement {
         window.on_mouse_event(|ev: &LongPressEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || ev.phase != TouchPhase::Started { return; }
             // 这一块有系统的上下文菜单（卡片、行）：交给系统，这里不补右键，也不吃掉之后的点按。
-            if menu::context_at(ev.position) { return; }
+            if menu::context_at(ev.position) || veil::covers(ev.position) { return; }
             if overlay() { EAT.with(|e| e.set((true, true, Some(std::time::Instant::now())))); }
             glass::haptic();
             let position = ev.position;

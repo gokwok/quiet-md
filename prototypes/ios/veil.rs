@@ -32,11 +32,18 @@ pub fn on() -> bool { ON.with(|o| o.get()) }
 /// 不然它在原处一收，快照顶上就露出没有玻璃的正文。
 pub fn band() -> Option<*mut AnyObject> { VEIL.with(|v| v.borrow().as_ref().filter(|v| v.shown).map(|v| v.view)) }
 
+/// 从卡片放大打开文档，放大开始了（`shot::open_zoom`）：带子和放大一起淡掉，和缩回卡片时淡回来对称。
+/// 换页那一帧就收掉的话，滚到它底下的那张卡片会先整个露出来、再开始放大（录屏 2026-12-29 22-04-57）。
+pub fn release() {
+    if on() { return; }
+    VEIL.with(|v| if let Some(veil) = v.borrow_mut().as_mut() && veil.shown { veil.shown = false; unsafe { fade(veil.view, 0.) } });
+}
+
 /// 每帧开头调用。`on`：这一帧要这条带子。带子或标题这一帧没人要，就各自收起。
 pub fn begin(on: bool, window: &Window) {
     ON.with(|o| o.set(on));
     SEEN.with(|s| s.set((false, false, false)));
-    if !on { VEIL.with(|v| if let Some(veil) = v.borrow_mut().as_mut() && veil.shown { unsafe {
+    if !on && !super::shot::opening() { VEIL.with(|v| if let Some(veil) = v.borrow_mut().as_mut() && veil.shown { unsafe {
         let layer: *mut AnyObject = msg_send![veil.view, layer];
         let _: () = msg_send![layer, removeAllAnimations];
         let _: () = msg_send![veil.view, setAlpha: 0f64];
@@ -127,7 +134,12 @@ fn plain(bounds: Bounds<Pixels>, offset: Pixels, window: &mut Window) {
     window.request_animation_frame();
 }
 
-fn place(frame: Bounds<Pixels>, dark: bool, home: bool, window: &Window) {
+/// 这一点被带子盖着。系统的长按菜单（`menu`）和按下的缩小（`press`）不看 GPUI 的点击区，自己来问。
+pub fn covers(at: Point<Pixels>) -> bool { VEIL.with(|v| v.borrow().as_ref().is_some_and(|v| v.shown && v.frame.contains(&at))) }
+
+fn place(frame: Bounds<Pixels>, dark: bool, home: bool, window: &mut Window) {
+    // 带子盖住的卡片、行和正文点不到：系统那层玻璃不接触摸，在这里挡；从顶栏上拖着滚照旧。顶栏自己的按钮画在它后面，不受影响。
+    window.insert_hitbox(frame, HitboxBehavior::BlockMouseExceptScroll);
     let smoked = dark && home;
     let Ok(handle) = HasWindowHandle::window_handle(window) else { return; };
     let RawWindowHandle::UiKit(handle) = handle.as_raw() else { return; };

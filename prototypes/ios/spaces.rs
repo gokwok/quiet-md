@@ -315,10 +315,23 @@ fn store_icloud_container(path: Option<&std::path::Path>) {
     }
 }
 
+/// 后台正在找的 iCloud 容器（`resolve_icloud`）。打开的空间不在 iCloud 里时，要到建窗口之前才等它。
+pub struct Icloud(Option<std::thread::JoinHandle<Option<std::path::PathBuf>>>);
+impl Icloud {
+    pub fn find() -> Icloud { Icloud(Some(std::thread::spawn(|| objc2::rc::autoreleasepool(|_| resolve_icloud())))) }
+    /// 等到有结果（`fdl_core::spaces::icloud_root` 已经设好）。再等一次什么也不做。
+    pub fn wait(&mut self) {
+        let Some(found) = self.0.take().map(|t| t.join().unwrap_or(None)) else { return };
+        log::info!("iCloud folder: {}", found.map_or_else(|| "unavailable".to_string(), |p| p.display().to_string()));
+    }
+}
+
 /// 启动时找到 iCloud 容器并告诉 core：先看 `ubiquityIdentityToken`（Apple 官方声明可安全在主线程调用，O(1)），
 /// 有本机缓存就先用，真实路径在后台线程刷新。没有缓存、空间列表里又有 iCloud 的空间时只能等一次：
 /// 不等的话那个空间会当成不在，打开的就是别的空间或「创建第一个空间」。
-pub fn resolve_icloud() -> Option<std::path::PathBuf> {
+///
+/// 就这样在冷启动时也要几十毫秒（第一次用 `NSUserDefaults`、问 iCloud 都是跨进程），所以整个放在后台线程（`Icloud`）。
+fn resolve_icloud() -> Option<std::path::PathBuf> {
     let signed_in = unsafe {
         AnyClass::get(c"NSFileManager").is_some_and(|cls| {
             let fm: *mut AnyObject = msg_send![cls, defaultManager];

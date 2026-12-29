@@ -53,7 +53,7 @@ pub fn choice(key: &'static str, label: &'static str, value: impl Into<SharedStr
             .child(div().text_size(px(14.)).line_height(px(19.)).text_color(Theme::text_caption()).child(label))
             .child(div().truncate().text_size(px(17.)).line_height(px(22.)).text_color(row_ink()).child(value.into())))
         .child(crate::ui::icon("chevron-up-down", 16., row_chevron()))
-        .child(super::menu::button(key, items))
+        .child(super::menu::page_button(key, items))
         .into_any_element()
 }
 

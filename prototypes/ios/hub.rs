@@ -69,7 +69,7 @@ fn section_head(id: &'static str, title: &'static str, open: Option<Box<dyn Fn(&
         .child(div().flex_1())
         // 「…」是系统菜单（上面盖着透明的原生按钮）。
         .children(more.map(|(key, items)| div().relative().size(px(40.)).flex().items_center().justify_center().child(crate::ui::icon("ellipsis", 20., Theme::text_caption()))
-            .child(super::menu::button(key, items))))
+            .child(super::menu::page_button(key, items))))
 }
 
 /// 长按出这一项的菜单，和主页的卡片一样挂在右键上。

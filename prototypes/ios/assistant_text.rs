@@ -251,7 +251,7 @@ fn effort_row(i: usize, p: &Preferences) -> Option<AnyElement> {
         .child(div().flex_1().min_w_0().text_size(px(17.)).text_color(row_ink()).child(tr(title.0, title.1)))
         .child(div().flex_none().text_size(px(17.)).text_color(Theme::text_caption()).child(current.map_or_else(|| tr("默认", "Default").into(), |e| effort_label(e))))
         .child(ui::icon("chevron-up-down", 16., row_chevron()))
-        .child(menu::button(["text-effort-menu-0", "text-effort-menu-1"][i], items))
+        .child(menu::page_button(["text-effort-menu-0", "text-effort-menu-1"][i], items))
         .into_any_element())
 }
 
@@ -288,7 +288,7 @@ fn add_row(key: &'static str, label: &'static str) -> AnyElement {
     div().relative().w_full().h(px(58.)).px(px(16.)).flex().items_center().gap(px(12.))
         .child(div().size(px(34.)).flex_none().rounded_full().bg(Theme::bg_body()).flex().items_center().justify_center().child(ui::icon("plus", 16., Theme::primary())))
         .child(div().text_size(px(17.)).text_color(Theme::primary()).child(label))
-        .child(menu::button(key, items))
+        .child(menu::page_button(key, items))
         .into_any_element()
 }
 
@@ -406,7 +406,7 @@ pub fn provider(cx: &mut Context<Workspace>) -> AnyElement {
     ];
     // 删除：点一下弹出只有一项（红色）的系统菜单，再点一下才删，免得误触。
     let delete = div().relative().w_full().h(px(52.)).px(px(18.)).flex().items_center().text_size(px(17.)).text_color(Theme::danger())
-        .child(tr("删除服务商", "Delete Provider")).child(menu::button("text-provider-delete-menu", vec![menu::Item::new(DELETE, tr("删除服务商", "Delete Provider"), "trash", 0).danger()]));
+        .child(tr("删除服务商", "Delete Provider")).child(menu::page_button("text-provider-delete-menu", vec![menu::Item::new(DELETE, tr("删除服务商", "Delete Provider"), "trash", 0).danger()]));
     div().w_full().pt(px(12.)).pb(px(24.)).flex().flex_col().gap(px(28.))
         .child(div().w_full().px(px(28.)).flex().flex_col().items_center()
             .child(div().rounded_full().shadow(theme::shadow_card()).child(orb(&p.id, 88.)))

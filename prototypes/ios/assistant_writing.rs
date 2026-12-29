@@ -231,7 +231,7 @@ pub(super) fn add_row(id: &'static str, label: &'static str, on: impl Fn(&mut Wo
 /// 红色的删除：点一下弹出只有一项的系统菜单，再点才删，免得误触。
 pub(super) fn delete_row(key: &'static str, id: &'static str, label: &'static str) -> AnyElement {
     div().relative().w_full().h(px(52.)).px(px(18.)).flex().items_center().text_size(px(17.)).text_color(Theme::danger())
-        .child(label).child(menu::button(key, vec![menu::Item::new(id, label, "trash", 0).danger()])).into_any_element()
+        .child(label).child(menu::page_button(key, vec![menu::Item::new(id, label, "trash", 0).danger()])).into_any_element()
 }
 pub(super) fn delete_card(key: &'static str, id: &'static str, label: &'static str) -> Div { general::card(vec![delete_row(key, id, label)]) }
 
@@ -576,7 +576,7 @@ fn entries(scroll: &ScrollHandle, cx: &mut Context<Workspace>) -> AnyElement {
             match ev.phase {
                 TouchPhase::Started => {
                     let Some(b) = LIST.with(Cell::get) else { return };
-                    if active || !b.contains(&ev.start_position) { return; }
+                    if active || !b.contains(&ev.start_position) || crate::ios::veil::covers(ev.start_position) { return; }
                     let at = f32::from(ev.start_position.y - b.top());
                     let k = (at / STEP).floor() as usize;
                     if k >= n { return; }

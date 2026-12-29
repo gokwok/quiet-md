@@ -87,11 +87,12 @@ pub fn glass_tap(key: &'static str, symbol: &'static str, color: Hsla, action: &
     canvas(move |bounds, window, _| place(key, bounds, Some((symbol, color)), Some((action, label)), vec![], window), |_, _, _, _| {}).absolute().inset_0()
 }
 
-/// 同 `button`，但放在会滚动的页面内容里：滚进顶栏那一条、或出了屏幕底就藏起。
+/// 同 `button`，但放在会滚动的页面内容里：系统的按钮盖在最上面，滚进顶栏那一条、出了屏幕底的部分不接点击，全出去了就藏起。
 pub fn page_button(key: &'static str, items: Vec<Item>) -> impl IntoElement {
     canvas(move |bounds, window, _| {
-        if bounds.origin.y < px(super::chrome_top()) || bounds.bottom() > window.viewport_size().height { return; }
-        place(key, bounds, None, None, items.clone(), window)
+        let (top, bottom) = (bounds.top().max(px(super::chrome_top())), bounds.bottom().min(window.viewport_size().height));
+        if bottom - top < px(8.) { return; }
+        place(key, Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), bottom)), None, None, items.clone(), window)
     }, |_, _, _, _| {}).absolute().inset_0()
 }
 fn place(key: &'static str, frame: Bounds<Pixels>, glass: Option<(&'static str, Hsla)>, tap: Option<(&'static str, &'static str)>, items: Vec<Item>, window: &Window) {
@@ -357,6 +358,7 @@ define_class!(
         #[unsafe(method(contextMenuInteraction:configurationForMenuAtLocation:))]
         fn configuration(&self, _interaction: *mut AnyObject, at: CGPoint) -> *mut AnyObject {
             let at = point(px(at.x as f32), px(at.y as f32));
+            if super::veil::covers(at) { return std::ptr::null_mut(); }
             // 后报的画在上面。
             let hit = REGIONS.with(|r| r.borrow().iter().rev().find(|g| g.bounds.contains(&at)).map(|g| (g.target.clone(), g.bounds, g.radius, g.spec.clone())));
             let Some((target, bounds, radius, spec)) = hit else { return std::ptr::null_mut(); };

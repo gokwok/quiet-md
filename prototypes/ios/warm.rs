@@ -4,6 +4,8 @@
 //! - 首页头像的模糊版（`veil::warm`），样式面板上那几张要现画的图（`stylepanel::warm`），外观页的图标小样（`appicon::warm`）；
 //! - MarginAI 的几份文件（`assistant::warm`）。
 //! 都是低优先级，这些缓存整个进程共用。没轮到就被点了也没关系，照旧当场准备。
+//!
+//! 首页自己要的那几样等不到闲下来，进程一启动就在后台准备（`early`、`home_symbols`）。
 use std::time::Duration;
 
 use gpui::{App, AsyncApp, Priority, Task, WindowHandle};
@@ -18,10 +20,99 @@ const SETTLE: Duration = Duration::from_millis(800);
 pub fn start(window: WindowHandle<Workspace>, cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(SETTLE).await;
-        cx.background_executor().spawn_with_priority(Priority::Low, async { objc2::rc::autoreleasepool(|_| symbols()) }).await;
+        cx.background_executor().spawn_with_priority(Priority::Low, async { objc2::rc::autoreleasepool(|_| symbols(SYMBOLS)) }).await;
         measure(FONTS, cx).await;
         let _ = window.update(cx, |_, _, cx| { super::veil::warm(cx); super::assistant::warm(cx); super::stylepanel::warm(cx); super::appicon::warm(cx); });
     }).detach();
+}
+
+/// 进程一启动就调（`ios::run`）：首页第一次排版的时间一大半是第一次打开系统字体，那之前主线程在等 UIKit，正好在别的核上先打开。
+/// 照 GPUI 的做法来（`gpui_apple` 的 `load_family`、`layout_line`），系统按字体文件缓存，用的就是同一份；
+/// 打开的几份一直留着，放掉了系统会跟着丢。
+pub fn early() {
+    side(|| unsafe { MTLCreateSystemDefaultDevice(); });
+    side(|| unsafe { home_fonts() });
+}
+/// UIKit 起来了（`ios::run` 的回调一开头）：首页菜单的图标，第一次取要打开系统的图标目录。
+pub fn home_symbols() { side(|| symbols(&["ellipsis", "plus", "sparkle", "sparkles", "chevron.down", "magnifyingglass"])); }
+
+/// 主线程马上要用，不能排到省电的核上慢慢做。
+fn side(work: impl FnOnce() + Send + 'static) {
+    unsafe extern "C" { fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32; }
+    // 0x19：QOS_CLASS_USER_INITIATED。
+    std::thread::spawn(move || { unsafe { pthread_set_qos_class_self_np(0x19, 0); } objc2::rc::autoreleasepool(|_| work()) });
+}
+
+/// 首页上的字：大小、字重（CoreText 的 −1…1）。
+const HOME: &[(f64, f64)] = &[(17., 0.), (26., 0.4), (18., 0.4), (16., 0.23), (16., 0.), (15., 0.), (13., 0.), (14., 0.4)];
+
+type Ref = *const std::ffi::c_void;
+#[link(name = "Metal", kind = "framework")]
+unsafe extern "C" { fn MTLCreateSystemDefaultDevice() -> Ref; }
+#[link(name = "CoreText", kind = "framework")]
+unsafe extern "C" {
+    static kCTFontAttributeName: Ref;
+    fn CTFontDescriptorCreateWithAttributes(attributes: Ref) -> Ref;
+    fn CTFontCollectionCreateWithFontDescriptors(descriptors: Ref, options: Ref) -> Ref;
+    fn CTFontCollectionCreateMatchingFontDescriptors(collection: Ref) -> Ref;
+    fn CTFontCreateWithFontDescriptor(descriptor: Ref, size: f64, matrix: Ref) -> Ref;
+    fn CTFontCreateCopyWithAttributes(font: Ref, size: f64, matrix: Ref, attributes: Ref) -> Ref;
+    fn CTFontGetGlyphsForCharacters(font: Ref, characters: *const u16, glyphs: *mut u16, count: isize) -> bool;
+    fn CTFontCopyTraits(font: Ref) -> Ref;
+    fn CTFontCopyGraphicsFont(font: Ref, attributes: Ref) -> Ref;
+    fn CTFontCreateWithGraphicsFont(font: Ref, size: f64, matrix: Ref, attributes: Ref) -> Ref;
+    fn CTLineCreateWithAttributedString(string: Ref) -> Ref;
+    fn CTLineGetGlyphRuns(line: Ref) -> Ref;
+    fn CTRunGetAttributes(run: Ref) -> Ref;
+}
+
+/// 一族字体里每个字重一份：字体、字重（CoreText 的 −1…1）、斜不斜。
+unsafe fn faces(family: &str) -> Vec<(Ref, f64, bool)> {
+    unsafe {
+        let (Some(array), Some(dictionary)) = (AnyClass::get(c"NSArray"), AnyClass::get(c"NSDictionary")) else { return vec![] };
+        let family: *mut AnyObject = msg_send![dictionary, dictionaryWithObject: ns_string(family), forKey: ns_string("NSFontFamilyAttribute")];
+        let one: *mut AnyObject = msg_send![array, arrayWithObject: CTFontDescriptorCreateWithAttributes(family.cast()).cast::<AnyObject>()];
+        let found = CTFontCollectionCreateMatchingFontDescriptors(CTFontCollectionCreateWithFontDescriptors(one.cast(), std::ptr::null())) as *mut AnyObject;
+        if found.is_null() { return vec![]; }
+        let count: usize = msg_send![found, count];
+        (0..count).map(|i| {
+            let descriptor: *mut AnyObject = msg_send![found, objectAtIndex: i];
+            let font = opened(CTFontCreateWithFontDescriptor(descriptor.cast(), 16., std::ptr::null()));
+            let traits = CTFontCopyTraits(font) as *mut AnyObject;
+            let of = |key: &str| -> f64 { let v: *mut AnyObject = msg_send![traits, objectForKey: ns_string(key)]; if v.is_null() { 0. } else { msg_send![v, doubleValue] } };
+            (font, of("NSCTFontWeightTrait"), of("NSCTFontSlantTrait") != 0.)
+        }).collect()
+    }
+}
+/// 查过一个字形，字体文件才真的打开。
+unsafe fn opened(font: Ref) -> Ref { let mut glyph = 0u16; unsafe { CTFontGetGlyphsForCharacters(font, &(b'm' as u16), &mut glyph, 1); } font }
+
+/// 用这几份里最接近 `weight` 的排一行中英文；中文回退到的那份 GPUI 会另外转一次，也先转好。
+unsafe fn set_line(faces: &[(Ref, f64, bool)], size: f64, weight: f64) {
+    unsafe {
+        let (Some(dictionary), Some(string)) = (AnyClass::get(c"NSDictionary"), AnyClass::get(c"NSAttributedString")) else { return };
+        let Some((font, ..)) = faces.iter().filter(|f| !f.2).min_by(|a, b| (a.1 - weight).abs().total_cmp(&(b.1 - weight).abs())) else { return };
+        let key = kCTFontAttributeName.cast::<AnyObject>();
+        let look: *mut AnyObject = msg_send![dictionary, dictionaryWithObject: CTFontCreateCopyWithAttributes(*font, size, std::ptr::null(), std::ptr::null()).cast::<AnyObject>(), forKey: key];
+        let line: *mut AnyObject = msg_send![string, alloc];
+        let line: *mut AnyObject = msg_send![line, initWithString: ns_string("主页，文件夹 Aa1"), attributes: look];
+        let runs = CTLineGetGlyphRuns(CTLineCreateWithAttributedString(line.cast())) as *mut AnyObject;
+        let count: usize = msg_send![runs, count];
+        for i in 0..count {
+            let run: *mut AnyObject = msg_send![runs, objectAtIndex: i];
+            let used: *mut AnyObject = msg_send![CTRunGetAttributes(run.cast()).cast::<AnyObject>(), objectForKey: key];
+            if !used.is_null() { opened(CTFontCreateWithGraphicsFont(CTFontCopyGraphicsFont(used.cast(), std::ptr::null()), 16., std::ptr::null(), std::ptr::null())); }
+        }
+    }
+}
+
+unsafe fn home_fonts() {
+    unsafe {
+        let system = faces(".AppleSystemUIFont");
+        for &(size, weight) in HOME { set_line(&system, size, weight); }
+        // 卡片预览里的文档字体（`style::font`）。
+        for family in [".AppleSystemUIFontSerif", crate::themes::SYSTEM_MONO] { set_line(&faces(family), 15., 0.); }
+    }
 }
 
 /// 菜单、玻璃钮、键盘条和样式面板上的图标。漏了哪个，只是它第一次露面慢一点。
@@ -38,9 +129,9 @@ const SYMBOLS: &[&str] = &[
 ];
 
 /// `UIImage` 可以在任何线程取。
-fn symbols() {
+fn symbols(names: &[&str]) {
     let Some(class) = AnyClass::get(c"UIImage") else { return };
-    for name in SYMBOLS { unsafe { let _: *mut AnyObject = msg_send![class, systemImageNamed: ns_string(name)]; } }
+    for name in names { unsafe { let _: *mut AnyObject = msg_send![class, systemImageNamed: ns_string(name)]; } }
 }
 
 /// 原生面板、菜单和标题栏上的字：大小、字重、设计。回退字体按字重和大小分开备着，要和用的地方一样才算数。
