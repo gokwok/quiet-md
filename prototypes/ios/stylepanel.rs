@@ -31,6 +31,8 @@ thread_local! {
     static BACKGROUNDS: RefCell<[Option<Backdrop>; 3]> = const { RefCell::new([None, None, None]) };
     static SUGGESTIONS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
 }
+// 刚打开，图库的图还没提前准备（`ahead`）。
+thread_local! { static OPENED: Cell<bool> = const { Cell::new(false) }; }
 
 pub fn is_open() -> bool { PAGE.with(|p| p.get()).is_some() }
 pub fn open() {
@@ -38,6 +40,34 @@ pub fn open() {
     TAB.with(|t| t.set(None));
     BACKGROUNDS.with(|drafts| *drafts.borrow_mut() = [None, None, None]);
     SUGGESTIONS.with(|photos| photos.borrow_mut().clear());
+    OPENED.with(|o| o.set(true));
+}
+/// 主面板「样式」那一格后面露出的几套（当前就是其中一套时跳过它）。
+const BEHIND: [&str; 3] = ["ocean", "blossom", "lilac"];
+/// 它们的背景和胶带第一次用要现画，启动后闲下来先画好（`warm.rs`）。
+pub fn warm(cx: &App) {
+    let styles: Vec<DocStyle> = presets().into_iter().filter(|(id, ..)| BEHIND.contains(id)).map(|(.., s)| s).collect();
+    cx.background_executor().spawn_with_priority(Priority::Low, async move { for style in &styles { style_card(String::new(), style); } }).detach();
+}
+/// 面板升起来以后，先在后台把图库的图准备好（内置的背景、胶带第一次用要现画，照片要解码），点进「样式」时就是现成的。
+/// 解好的图占内存，只先解头两屏，后面的只备好文件。
+fn ahead(width: f64, cx: &mut Context<Workspace>) {
+    use super::{panel::MiniDivider, pictures::{self, Fit}};
+    cx.spawn(async move |_, cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+        let mut all: Vec<(DocStyle, Option<(&str, &[u8])>)> = shown().into_iter().map(|(_, s)| (s, None)).chain(presets().into_iter().map(|(_, _, s)| (s, None))).collect();
+        all.extend(collections().into_iter().flat_map(|(.., set)| set).map(|(_, _, s, cover)| (s, cover)));
+        let (_, w, h) = super::panel::style_grid(width);
+        let parts = super::panel::style_cards::parts(w, h, true);
+        super::warm::measure(&["", "serif", "rounded", "mono"].map(|design| (parts.title, 0.42, design)), cx).await;
+        for (i, (style, cover)) in all.into_iter().enumerate() {
+            let (card, cover) = cx.background_executor().spawn(async move { (style_card(String::new(), &style), cover.and_then(|(name, bytes)| authored_cover(name, bytes))) }).await;
+            if i >= 12 { continue; }
+            if let Some(Fill::Image(path)) = &card.fill { pictures::ahead(path, objc2_core_foundation::CGSize::new(w, h), Fit::Fill); }
+            if let Some(path) = &cover { pictures::ahead(path, parts.cover, Fit::Fill); }
+            if let MiniDivider::Tape(Fill::Tape(path)) = &card.divider { pictures::ahead(path, parts.tape, Fit::Tape); }
+        }
+    }).detach();
 }
 /// 直接打开封面页（点封面弹出的菜单里「选择一张图片」）。
 pub fn open_cover() { open(); PAGE.with(|p| p.set(Some(Page::Cover))); }
@@ -207,17 +237,17 @@ fn default_style() -> Option<DocStyle> { std::fs::read(default_path()).ok().and_
 pub fn apply_default(w: &mut Workspace, id: &str) {
     if let Some(style) = default_style().filter(|s| !s.is_plain()) { let _ = w.store.set_style(id, Some(style)); }
 }
-/// 某一套（`p:内置id` 或 `s:自己存的名字`）是不是默认样式。
-fn is_default(key: &str) -> bool {
-    match default_style() { None => key == "p:original", Some(d) => d.preset.as_deref() == Some(&key_preset(key)) }
+/// 某一套（`p:内置id` 或 `s:自己存的名字`）是不是默认样式（`default_style` 读出来的那份）。
+fn is_default(key: &str, default: &Option<DocStyle>) -> bool {
+    match default { None => key == "p:original", Some(d) => d.preset.as_deref() == Some(&key_preset(key)) }
 }
 fn key_preset(key: &str) -> String { match key.split_once(':') { Some(("s", n)) => format!("saved:{n}"), Some((_, id)) => id.to_string(), None => String::new() } }
 /// 卡片长按和底栏「…」的菜单（照 Craft，IMG_9350/9351）：内置的只有「设置为默认样式」，自己存的还能重命名、删除。
-fn style_menu(key: &str) -> Vec<super::panel::MenuItem> {
+fn style_menu(key: &str, default: &Option<DocStyle>) -> Vec<super::panel::MenuItem> {
     use super::panel::MenuItem;
     let mut items = vec![];
     if let Some(name) = key.strip_prefix("s:") { items.push(MenuItem { title: tr("重命名", "Rename").into(), symbol: "character.cursor.ibeam", act: format!("style-rename:{name}"), danger: false }); }
-    if is_default(key) { if key != "p:original" { items.push(MenuItem { title: tr("取消默认样式", "Remove as Default").into(), symbol: "doc.badge.ellipsis", act: "style-default:p:original".into(), danger: false }); } }
+    if is_default(key, default) { if key != "p:original" { items.push(MenuItem { title: tr("取消默认样式", "Remove as Default").into(), symbol: "doc.badge.ellipsis", act: "style-default:p:original".into(), danger: false }); } }
     else { items.push(MenuItem { title: tr("设置为默认样式", "Set as Default Style").into(), symbol: "doc.text.image", act: format!("style-default:{key}"), danger: false }); }
     if let Some(name) = key.strip_prefix("s:") { items.push(MenuItem { title: tr("删除", "Delete").into(), symbol: "trash", act: format!("style-delete:{name}"), danger: true }); }
     items
@@ -299,7 +329,7 @@ fn nodes(page: Page, style: &DocStyle, w: &Workspace, cx: &App) -> Vec<Node> {
             let current = Card { cover: cover.clone(), ..style_card(style_name(style), style) };
             // 后面露出不同风格的页边，前面永远是当前文档。
             let others = presets().into_iter()
-                .filter(|(id, _, _)| matches!(*id, "ocean" | "blossom" | "lilac") && Some(*id) != style.preset.as_deref())
+                .filter(|(id, _, _)| BEHIND.contains(id) && Some(*id) != style.preset.as_deref())
                 .take(2).map(|(_, name, preset)| style_card(name.into(), &preset)).collect();
             vec![Node::Grab, Node::Tiles(vec![
                 vec![
@@ -401,24 +431,25 @@ fn nodes(page: Page, style: &DocStyle, w: &Workspace, cx: &App) -> Vec<Node> {
         }
         Page::Gallery => {
             let mine = shown();
+            let default = default_style();
             let mut content = vec![];
             if !mine.is_empty() {
                 content.push(Node::Caption(tr("你的样式", "Your styles").into()));
-                content.push(Node::Cards { items: mine.iter().map(|(n, s)| super::panel::Card { menu: style_menu(&format!("s:{n}")), ..style_card(n.clone(), s) }).collect(), picked: mine.iter().position(|(n, _)| style.preset.as_deref().and_then(|p| p.strip_prefix("saved:")) == Some(n.as_str())), act: "gallery-mine:".into() });
+                content.push(Node::Cards { items: mine.iter().map(|(n, s)| super::panel::Card { menu: style_menu(&format!("s:{n}"), &default), ..style_card(n.clone(), s) }).collect(), picked: mine.iter().position(|(n, _)| style.preset.as_deref().and_then(|p| p.strip_prefix("saved:")) == Some(n.as_str())), act: "gallery-mine:".into() });
             }
             let all = presets();
             content.push(Node::Caption(tr("内置样式", "Built-in styles").into()));
-            content.push(Node::Cards { items: all.iter().map(|(id, n, s)| super::panel::Card { menu: style_menu(&format!("p:{id}")), ..style_card((*n).into(), s) }).collect(), picked: all.iter().position(|(id, _, s)| if s.is_plain() { style.is_plain() } else { style.preset.as_deref() == Some(*id) }), act: "gallery:".into() });
+            content.push(Node::Cards { items: all.iter().map(|(id, n, s)| super::panel::Card { menu: style_menu(&format!("p:{id}"), &default), ..style_card((*n).into(), s) }).collect(), picked: all.iter().position(|(id, _, s)| if s.is_plain() { style.is_plain() } else { style.preset.as_deref() == Some(*id) }), act: "gallery:".into() });
             // 署了名的几组放在内置样式后面，卡片上带着配的封面。
             for (k, (title, _, set)) in collections().into_iter().enumerate() {
                 content.push(Node::Caption(title.into()));
-                content.push(Node::Cards { items: set.iter().map(|(id, n, s, cover)| super::panel::Card { menu: style_menu(&format!("p:{id}")), cover: cover.and_then(|(name, bytes)| authored_cover(name, bytes)), ..style_card((*n).into(), s) }).collect(), picked: set.iter().position(|(id, ..)| style.preset.as_deref() == Some(*id)), act: format!("gallery-by{k}:") });
+                content.push(Node::Cards { items: set.iter().map(|(id, n, s, cover)| super::panel::Card { menu: style_menu(&format!("p:{id}"), &default), cover: cover.and_then(|(name, bytes)| authored_cover(name, bytes)), ..style_card((*n).into(), s) }).collect(), picked: set.iter().position(|(id, ..)| style.preset.as_deref() == Some(*id)), act: format!("gallery-by{k}:") });
             }
             // 现在用的是哪一套：内置的、自己存的就给「…」菜单，改过还没存的给「保存」。
             let key = if style.is_plain() { Some("p:original".to_string()) } else { style.preset.as_deref().map(|p| p.strip_prefix("saved:").map_or_else(|| format!("p:{p}"), |n| format!("s:{n}"))) };
-            let menu = key.as_deref().map(style_menu).unwrap_or_default();
+            let menu = key.as_deref().map(|k| style_menu(k, &default)).unwrap_or_default();
             let action = key.is_none().then(|| (tr("保存", "Save").into(), "gallery-save"));
-            let default_note = key.as_deref().is_some_and(|k| k != "p:original" && is_default(k));
+            let default_note = key.as_deref().is_some_and(|k| k != "p:original" && is_default(k, &default));
             let mut v = vec![
                 Node::Header { title: tr("样式图库", "Style gallery").into(), warn: false, reset: None, close: back },
                 Node::StyleFooter { name: style_name(style), note: if style.preset.as_deref().is_some_and(|p| p.starts_with("saved:")) { tr("由你创建", "Created by you") }
@@ -516,6 +547,7 @@ pub fn element(w: &Workspace, cx: &mut Context<Workspace>) -> Option<AnyElement>
     let (_, _, viewport) = super::layout();
     let width = viewport.width - px(26.);
     let height = px(super::panel::height(&nodes, f32::from(width)));
+    if page == Page::Main && OPENED.with(|o| o.replace(false)) { ahead(f64::from(width), cx); }
     let material = match page {
         // 图库：卡片铺满整页，底下的文档不该再透出来（不然顶上透的是文档、底栏透的是卡片，两头不一样）。
         Page::Gallery => {
@@ -576,18 +608,14 @@ const COVERS: [&str; 6] = ["landscape-1", "aurora-2", "gradient-3", "geometry-1"
 /// 署了名的样式配的封面：缩略图要文件路径，第一次用时写到临时目录。
 fn authored_cover(name: &str, bytes: &[u8]) -> Option<String> {
     let path = std::env::temp_dir().join("quiet-covers").join(format!("by-{name}.jpg"));
-    if !path.is_file() { std::fs::create_dir_all(path.parent()?).ok()?; std::fs::write(&path, bytes).ok()?; }
+    washi::cache_file(&path, |temp| std::fs::write(temp, bytes).ok())?;
     Some(path.to_string_lossy().into_owned())
 }
 
 /// 自带封面编在二进制里；缩略图要文件路径，第一次用时写到临时目录。
 fn cover_thumb(name: &str) -> Option<String> {
     let path = std::env::temp_dir().join("quiet-covers").join(format!("{name}.jpg"));
-    if !path.is_file() {
-        let bytes = crate::editor::cover::preset_bytes(name)?;
-        std::fs::create_dir_all(path.parent()?).ok()?;
-        std::fs::write(&path, bytes).ok()?;
-    }
+    washi::cache_file(&path, |temp| std::fs::write(temp, crate::editor::cover::preset_bytes(name)?).ok())?;
     Some(path.to_string_lossy().into_owned())
 }
 

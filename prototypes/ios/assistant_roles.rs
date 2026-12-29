@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{app::Workspace, input::TextField, settings::{Page, prefs, row_chevron, row_ink, tr}, theme::{self, Theme, craft}, ui};
 use super::{general, menu, ns_string, preview::Phase};
+use super::super::held::{self, Held};
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 pub struct Role {
     voice_id: String,
     voice_name: String,
@@ -37,7 +38,7 @@ impl Role {
     pub fn traits(&self) -> &str { &self.traits }
 }
 
-thread_local! { static ROLES: RefCell<Option<Vec<Role>>> = const { RefCell::new(None) }; }
+thread_local! { static ROLES: RefCell<Held<Vec<Role>>> = const { RefCell::new(Held::new(load_roles)) }; }
 
 fn voices_file() -> PathBuf { fdl_ai::global::dir().join("voices.json") }
 fn load_roles() -> Vec<Role> {
@@ -65,15 +66,17 @@ fn save_roles(roles: &[Role]) -> std::io::Result<()> {
 }
 
 /// 所有语音角色，按设置里排的顺序（也是配音菜单的顺序）。
-pub fn all() -> Vec<Role> { ROLES.with(|r| r.borrow_mut().get_or_insert_with(load_roles).clone()) }
-/// 打开语音设置时重新读一遍：另一台设备可能改过。
-pub fn reload() { ROLES.with(|r| *r.borrow_mut() = Some(load_roles())); }
+pub fn all() -> Vec<Role> { held::get(&ROLES) }
+/// 打开语音设置时在后台重新读一遍：另一台设备可能改过。旧版的角色还没并过来时照旧当场读（那一次要写文件）。
+pub fn reload(cx: &mut Context<Workspace>) { if fdl_ai::global::device_migrated() { held::refresh(&ROLES, cx) } else { forget() } }
+pub fn warm(cx: &mut Context<Workspace>) { if !held::loaded(&ROLES) && fdl_ai::global::device_migrated() { held::read(&ROLES, load_roles, |_, _| {}, cx); } }
+pub fn forget() { held::forget(&ROLES); }
 /// 改语音角色：整份写回去；写不了就提示，不改。
 pub fn update(w: &mut Workspace, f: impl FnOnce(&mut Vec<Role>), cx: &mut Context<Workspace>) {
-    let mut roles = all();
+    let mut roles = held::change(&ROLES, |r| r.clone());
     f(&mut roles);
     if let Err(e) = save_roles(&roles) { return w.show_toast_kind(ui::ToastKind::Error, &format!("{}: {e}", tr("设置保存失败", "Could not save settings")), cx); }
-    ROLES.with(|r| *r.borrow_mut() = Some(roles));
+    held::set(&ROLES, roles);
     cx.notify();
 }
 

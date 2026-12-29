@@ -145,7 +145,7 @@ pub(crate) fn save(p: &Preferences) -> anyhow::Result<()> {
     let tmp = root.join("preferences.json.tmp");
     let mut f = std::fs::File::create(&tmp)?;
     f.write_all(&serde_json::to_vec_pretty(p)?)?;
-    f.sync_all()?;
+    fdl_core::file_io::sync(&f)?;
     std::fs::rename(tmp, path())?;
     apply(p.clone());
     Ok(())

@@ -13,11 +13,11 @@ use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, sync::Arc, time::
 use fdl_ai::assistants::{Assistant, Assistants, Core, Kind, Model};
 use fdl_ai::files;
 use fdl_ai::global::{self, Place};
-use fdl_ai::tavern::library::{self, Settings};
 use gpui::{prelude::FluentBuilder, *};
 
 use crate::{app::Workspace, settings::{Page, row_chevron, row_ink, tr}, theme::{self, Theme, craft}, ui};
-use super::{Field, general, menu, sheet, text::Slot, writing::{add_row, intern}};
+use super::{Field, general, menu, sheet, text::Slot, writing::{self, add_row, intern}};
+use super::super::held::{self, Held};
 
 const PLACE_LOCAL: &str = "marginai-place-local";
 const PLACE_ICLOUD: &str = "marginai-place-icloud";
@@ -43,16 +43,20 @@ pub(crate) fn space_item(a: &Assistant, on: bool) -> menu::Item {
 }
 
 thread_local! {
-    static ALL: RefCell<Option<Assistants>> = const { RefCell::new(None) };
+    static ALL: RefCell<Held<Assistants>> = const { RefCell::new(Held::new(|| Assistants::load(&dir()))) };
     /// 正在看的助手。
     static EDITING: RefCell<String> = const { RefCell::new(String::new()) };
     /// 从形象画的头像：哪个助手的、画到哪了。
     static DRAFT: RefCell<Option<(String, Draft)>> = const { RefCell::new(None) };
     /// 第几次画（重画、放弃就加一，晚到的不要）。
     static DRAW_RUN: Cell<u64> = const { Cell::new(0) };
-    /// 读过的运行时文件（助手标识、文件名 → 原文），进页面时清掉重读。
-    static FILES: RefCell<HashMap<(String, &'static str), String>> = RefCell::new(HashMap::new());
+    static SEEN: RefCell<Held<Seen>> = const { RefCell::new(Held::new(Seen::default)) };
 }
+
+/// 画到过的：运行时文件（助手标识、文件名 → 原文）、它们最后谁改的什么时候、电脑配没配（钥匙串里读）。
+/// 画到才读，读过的不再读（光泽动着时详情页每帧都画）；进页面时在后台重读一遍。
+#[derive(Clone, Default, PartialEq)]
+struct Seen { text: HashMap<(String, &'static str), String>, edited: HashMap<(String, &'static str), Option<(u64, Option<files::By>)>>, computer: Option<bool> }
 
 enum Draft { Drawing, Ready(Arc<Image>, Vec<u8>) }
 
@@ -62,30 +66,58 @@ const PORTRAIT: &str = "portrait, upper body, looking at viewer, centered, simpl
 fn dir() -> std::path::PathBuf { super::super::assist::dir() }
 fn haptic() { super::super::glass::haptic(); }
 fn toast(w: &mut Workspace, text: &str, cx: &mut Context<Workspace>) { w.show_toast_kind(ui::ToastKind::Error, text, cx); }
-pub(crate) fn all() -> Assistants { ALL.with(|a| a.borrow_mut().get_or_insert_with(|| Assistants::load(&dir())).clone()) }
+pub(crate) fn all() -> Assistants { held::get(&ALL) }
 fn change(f: impl FnOnce(&mut Assistants)) {
-    ALL.with(|a| {
-        let mut a = a.borrow_mut();
-        let all = a.get_or_insert_with(|| Assistants::load(&dir()));
-        f(all);
-        if let Err(e) = all.save(&dir()) { log::warn!("Could not save assistants: {e}"); }
-    });
+    held::change(&ALL, |all| { f(all); if let Err(e) = all.save(&dir()) { log::warn!("Could not save assistants: {e}"); } });
 }
 fn editing() -> String { EDITING.with(|e| e.borrow().clone()) }
 fn open_one() -> Option<Assistant> { all().get(&editing()).cloned() }
 fn change_one(f: impl FnOnce(&mut Assistant)) { let id = editing(); change(|a| if let Some(x) = a.get_mut(&id) { f(x); }); }
 
-/// 进助手的两页都重读一次（另一台设备可能改过）。
-pub fn opened() { ALL.with(|a| *a.borrow_mut() = Some(Assistants::load(&dir()))); FILES.with(|f| f.borrow_mut().clear()); EDITED.with(|e| e.borrow_mut().clear()); COMPUTER.with(|c| c.set(None)); }
+/// 进助手的两页都在后台重读一次（另一台设备可能改过），画到过的几份文件也是。
+pub fn opened(cx: &mut Context<Workspace>) {
+    held::refresh(&ALL, cx);
+    let old = held::get(&SEEN);
+    held::read(&SEEN, move || {
+        let d = dir();
+        Seen {
+            text: old.text.into_keys().map(|k| { let t = files::read(&d, &k.0, k.1); (k, t) }).collect(),
+            edited: old.edited.into_keys().map(|k| { let e = files::edited(&d, &k.0, k.1); (k, e) }).collect(),
+            computer: old.computer.map(|_| super::computer::config().is_some()),
+        }
+    }, |_, _| {}, cx);
+}
+/// 启动后先读好（`warm.rs`）：列表页一进来就要的几份。
+pub fn warm(cx: &mut Context<Workspace>) {
+    if held::loaded(&ALL) { return; }
+    held::read(&ALL, || Assistants::load(&dir()), |_, cx| {
+        let ids: Vec<String> = all().list.iter().map(|a| a.id.clone()).collect();
+        let about = held::with(&SEEN, |s| s.text.is_empty());
+        if about { held::read(&SEEN, move || {
+            let d = dir();
+            let mut text: HashMap<_, _> = ids.into_iter().map(|id| { let t = files::read(&d, &id, files::SOUL); ((id, files::SOUL), t) }).collect();
+            text.insert((String::new(), files::USER), files::read(&d, "", files::USER));
+            Seen { text, ..Default::default() }
+        }, |_, _| {}, cx); }
+    }, cx);
+}
+/// 换了存放位置：手上的都不算数。
+fn forget() { held::forget(&ALL); held::forget(&SEEN); }
 
 /// 助手的一份运行时文件（`USER.md` 不分助手），读过的不再读。
 fn file(id: &str, name: &'static str) -> String {
-    FILES.with(|f| f.borrow_mut().entry((id.to_owned(), name)).or_insert_with(|| files::read(&dir(), id, name)).clone())
+    held::with(&SEEN, |s| s.text.entry((id.to_owned(), name)).or_insert_with(|| files::read(&dir(), id, name)).clone())
 }
+/// 要打开来改的那份：后台还没重读完就当场读，不拿旧的去改。
+fn file_to_edit(id: &str, name: &'static str) -> String {
+    if held::reading(&SEEN) { unread(); }
+    file(id, name)
+}
+/// 文件改过了：下次画到时重读。
+fn unread() { held::change(&SEEN, |s| { s.text.clear(); s.edited.clear(); }) }
 fn save_file(id: &str, name: &'static str, text: String) -> Result<(), String> {
     files::write_by(&dir(), id, name, &text, files::By::User).map_err(|e| e.to_string())?;
-    FILES.with(|f| f.borrow_mut().clear());
-    EDITED.with(|e| e.borrow_mut().clear());
+    unread();
     Ok(())
 }
 
@@ -136,7 +168,7 @@ fn set_place(w: &mut Workspace, place: Place, cx: &mut Context<Workspace>) {
     haptic();
     match global::set_place(place) {
         // 换了目录：各页记着的都重读。
-        Ok(_) => { opened(); super::roles::reload(); super::image::opened(); super::prompts::opened(); }
+        Ok(_) => { forget(); super::roles::forget(); super::image::opened(); super::prompts::forget(); writing::forget(); }
         Err(e) => toast(w, &crate::localized_format!("无法更换存放位置：{}", "Could not change the location: {}", e), cx),
     }
 }
@@ -189,7 +221,7 @@ fn add(w: &mut Workspace, cx: &mut Context<Workspace>) {
         change(|a| a.list.push(Assistant::new(&id, &name, Core::agent())));
         let english = crate::settings::prefs().english;
         for f in [files::SOUL, files::MEMORY] { if let Err(e) = files::write(&dir(), &id, f, files::template(f, english)) { log::warn!("Could not write {f}: {e}"); } }
-        FILES.with(|f| f.borrow_mut().clear());
+        unread();
         show(w, id, cx);
     }, cx);
 }
@@ -200,7 +232,7 @@ fn duplicate(w: &mut Workspace, cx: &mut Context<Workspace>) {
     let id = new_id();
     change(|all| { all.duplicate(&a.id, &id, &crate::localized_format!("{} 副本", "{} Copy", a.name)); });
     if let Err(e) = files::copy(&dir(), &a.id, &id) { log::warn!("Could not copy the assistant's files: {e}"); }
-    FILES.with(|f| f.borrow_mut().clear());
+    unread();
     super::super::shot::capture_page();
     show(w, id, cx);
 }
@@ -296,16 +328,12 @@ thread_local! {
     static SEGMENT: Cell<usize> = const { Cell::new(0) };
     static SWIPE: RefCell<Option<Swipe>> = const { RefCell::new(None) };
     static UNDECIDED: Cell<bool> = const { Cell::new(false) };
-    /// 电脑配没配（钥匙串里读，进页面时清掉重读：光泽动着时这一页每帧都画）。
-    static COMPUTER: Cell<Option<bool>> = const { Cell::new(None) };
-    /// 几份文件最后谁改的、什么时候（同 `FILES`，改过就清）。
-    static EDITED: RefCell<HashMap<(String, &'static str), Option<(u64, Option<files::By>)>>> = RefCell::new(HashMap::new());
 }
 
 fn edited(id: &str, name: &'static str) -> Option<(u64, Option<files::By>)> {
-    EDITED.with(|e| *e.borrow_mut().entry((id.to_owned(), name)).or_insert_with(|| files::edited(&dir(), id, name)))
+    held::with(&SEEN, |s| *s.edited.entry((id.to_owned(), name)).or_insert_with(|| files::edited(&dir(), id, name)))
 }
-fn computer() -> bool { COMPUTER.with(|c| *c.get().get_or_insert_with(|| super::computer::config().is_some())) }
+fn computer() -> bool { held::with(&SEEN, |s| *s.computer.get_or_insert_with(|| super::computer::config().is_some())) }
 
 /// 一份文件的预览：去掉小标题和初稿那句话，剩下的前几行。
 fn summary(text: &str) -> Option<String> {
@@ -331,7 +359,7 @@ fn file_text(id: &'static str, title: &'static str, owner: &str, name: &'static 
         .child(preview(id, &value, empty).on_click(cx.listener(move |w, _, window, cx| {
             window.blur(cx);
             haptic();
-            let owner = owner.clone();
+            let (owner, value) = (owner.clone(), file_to_edit(&owner, name));
             if !sheet::edit(title, &value, false, move |text| { let owner = owner.clone(); menu::dispatch(move |w, _, cx| {
                 if let Err(e) = save_file(&owner, name, text) { toast(w, &crate::localized_format!("无法保存：{}", "Could not save: {}", e), cx); }
                 cx.notify();
@@ -343,9 +371,8 @@ fn file_text(id: &'static str, title: &'static str, owner: &str, name: &'static 
 
 /// 酒馆核心的预设：「默认」和导入过的（在写作里导入）。
 fn presets() -> Vec<(String, String)> {
-    let d = dir();
     let mut out = vec![(String::new(), tr("默认", "Default").to_owned())];
-    out.extend(library::presets(&d, &Settings::load(&d).names).into_iter().map(|l| (l.id, l.name)));
+    out.extend(writing::presets().into_iter().map(|l| (l.id, l.name)));
     out
 }
 
@@ -541,7 +568,7 @@ fn file_card(index: usize, owner: &str, name: &'static str, cx: &mut Context<Wor
         .on_click(cx.listener(move |w, _, window, cx| {
             window.blur(cx);
             haptic();
-            open_file(&owner, name, file(&owner, name), saver(&owner, name), w, cx);
+            open_file(&owner, name, file_to_edit(&owner, name), saver(&owner, name), w, cx);
         }))
         .into_any_element()
 }
@@ -549,7 +576,7 @@ fn file_card(index: usize, owner: &str, name: &'static str, cx: &mut Context<Wor
 /// 身份的整页卡片：`IDENTITY.md` 照几栏排（名字一栏用 `assistants.json` 里的），存的时候名字改了就改助手的名字。
 fn edit_identity(w: &mut Workspace, cx: &mut Context<Workspace>) {
     let Some(a) = open_one() else { return };
-    let mut id = files::Identity::parse(&file(&a.id, files::IDENTITY));
+    let mut id = files::Identity::parse(&file_to_edit(&a.id, files::IDENTITY));
     id.name = a.name.clone();
     let owner = a.id.clone();
     let save: Rc<dyn Fn(String)> = Rc::new(move |text: String| {

@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::{app::Workspace, input::TextField, settings::{Page, prefs, row_chevron, row_ink, tr}, theme::{self, Theme, craft}, ui};
 use super::{Field, general, menu, sheet};
+use super::super::held::{self, Held};
 
 /// 正在看的预设：标识（空的是内置的「默认」）和读出来的内容。
 #[derive(Clone)]
@@ -35,8 +36,9 @@ const USER_INPUT: i64 = 1;
 const AI_OUTPUT: i64 = 2;
 
 thread_local! {
-    static SETTINGS: RefCell<Option<Settings>> = const { RefCell::new(None) };
-    static LISTED: RefCell<Vec<Listed>> = const { RefCell::new(Vec::new()) };
+    static SETTINGS: RefCell<Held<Settings>> = const { RefCell::new(Held::new(|| Settings::load(&dir()))) };
+    /// 导入的预设：每份都要读出来才知道名字，所以只读一次，之后在后台重读。
+    static LISTED: RefCell<Held<Vec<Listed>>> = const { RefCell::new(Held::new(list)) };
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
     static ENTRY: RefCell<String> = const { RefCell::new(String::new()) };
     static REGEX: Cell<usize> = const { Cell::new(0) };
@@ -59,16 +61,11 @@ thread_local! {
 }
 
 fn dir() -> PathBuf { super::super::assist::dir() }
-fn settings() -> Settings { SETTINGS.with(|s| s.borrow_mut().get_or_insert_with(|| Settings::load(&dir())).clone()) }
+pub(crate) fn settings() -> Settings { held::get(&SETTINGS) }
 /// 改设置（选中的预设、助手和人设的列表）并存下。
-fn change_settings(f: impl FnOnce(&mut Settings)) {
-    SETTINGS.with(|s| {
-        let mut s = s.borrow_mut();
-        let s = s.get_or_insert_with(|| Settings::load(&dir()));
-        f(s);
-        super::super::assist::save(s);
-    });
-}
+pub(crate) fn change_settings(f: impl FnOnce(&mut Settings)) { held::change(&SETTINGS, |s| { f(s); super::super::assist::save(s); }) }
+/// 编辑器里的卡片可能开着很久，手上的那份说不定早旧了：先读最新的再改。
+pub(crate) fn change_latest(f: impl FnOnce(&mut Settings)) { held::forget(&SETTINGS); change_settings(f); }
 fn open() -> Option<Open> { OPEN.with(|o| o.borrow().clone()) }
 fn toast(w: &mut Workspace, text: &str, cx: &mut Context<Workspace>) { w.show_toast_kind(ui::ToastKind::Error, text, cx); }
 fn haptic() { super::super::glass::haptic(); }
@@ -113,12 +110,12 @@ pub fn parent(page: Page) -> Option<Page> {
     }
 }
 
-/// 进写作的任何一页都重读一次设置（输入卡片上也能换预设、助手和人设）。
+/// 进写作的任何一页都在后台重读一次设置（另一台设备可能改过）。
 pub fn opened(page: Page, cx: &mut Context<Workspace>) {
-    SETTINGS.with(|s| *s.borrow_mut() = Some(Settings::load(&dir())));
+    held::refresh(&SETTINGS, cx);
     DRAG.with(|d| d.borrow_mut().take());
     match page {
-        Page::AssistantWriting => refresh_list(),
+        Page::AssistantWriting => refresh_presets(cx),
         Page::AssistantEntries => match LIST_AT.with(Cell::take) {
             // 从一条条目回来：滚回原处（`open_settings` 在这之后才把滚动归零）。
             Some(y) => {
@@ -144,13 +141,32 @@ pub fn opened(page: Page, cx: &mut Context<Workspace>) {
     }
 }
 
-/// 重新列一遍导入的预设；见到的名字记进设置，别的设备上还没下载时也有名字可写。
-fn refresh_list() {
-    let s = settings();
-    let list = library::presets(&dir(), &s.names);
-    let fresh: Vec<(String, String)> = list.iter().filter(|l| l.state.ready() && s.names.get(&l.id) != Some(&l.name)).map(|l| (l.id.clone(), l.name.clone())).collect();
+fn list() -> Vec<Listed> { let d = dir(); library::presets(&d, &Settings::load(&d).names) }
+/// 导入过的预设（助手的酒馆核心、「/」卡片的菜单也列这些）。
+pub(crate) fn presets() -> Vec<Listed> { held::get(&LISTED) }
+/// 见到的名字记进设置，别的设备上还没下载时也有名字可写。
+fn learn() {
+    let names = settings().names;
+    let fresh: Vec<(String, String)> = presets().into_iter().filter(|l| l.state.ready() && names.get(&l.id) != Some(&l.name)).map(|l| (l.id, l.name)).collect();
     if !fresh.is_empty() { change_settings(|s| s.names.extend(fresh)); }
-    LISTED.with(|l| *l.borrow_mut() = list);
+}
+/// 当场重新列一遍（刚导入、复制了一份）。
+fn refresh_list() { held::set(&LISTED, list()); learn(); }
+/// 改名、删除后手上的列表跟着改，顺序和 `library::presets` 一样。
+fn relist(f: impl FnOnce(&mut Vec<Listed>)) { held::change(&LISTED, |l| { f(l); l.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id))); }) }
+/// 在后台重新列一遍。
+pub(super) fn refresh_presets(cx: &mut Context<Workspace>) {
+    if held::loaded(&LISTED) { held::read(&LISTED, list, |_, _| learn(), cx) } else { learn() }
+}
+pub fn warm(cx: &mut Context<Workspace>) {
+    if !held::loaded(&SETTINGS) { held::read(&SETTINGS, || Settings::load(&dir()), |_, _| {}, cx); }
+    if !held::loaded(&LISTED) { held::read(&LISTED, list, |_, _| learn(), cx); }
+}
+pub fn forget() { held::forget(&SETTINGS); held::forget(&LISTED); }
+/// 「/」卡片露面时：先照手上的摆，在后台重读设置和预设，有变化再叫 `then`。
+pub(crate) fn renew(then: fn(), cx: &mut Context<Workspace>) {
+    held::read(&SETTINGS, || Settings::load(&dir()), move |changed, _| if changed { then() }, cx);
+    held::read(&LISTED, list, move |changed, _| { learn(); if changed { then() } }, cx);
 }
 
 pub fn page(page: Page, scroll: &ScrollHandle, cx: &mut Context<Workspace>) -> AnyElement {
@@ -249,7 +265,7 @@ pub(super) fn text_block(id: &'static str, text: &str, mono: bool, error: bool, 
 /// 写作：预设（内置的「默认」在最前，导入的按名字排；没下载好的写着状态）、人设。选中的打勾，点开看详情。
 fn writing(cx: &mut Context<Workspace>) -> AnyElement {
     let s = settings();
-    let listed = LISTED.with(|l| l.borrow().clone());
+    let listed = presets();
     let mut presets = vec![pick_row("tavern-preset-default", tr("默认", "Default"), None, s.preset.is_empty(), None)
         .on_click(cx.listener(|w, _, _, cx| { haptic(); open_preset(w, String::new(), cx) })).into_any_element()];
     for l in &listed {
@@ -265,7 +281,7 @@ fn writing(cx: &mut Context<Workspace>) -> AnyElement {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             POLLING.with(|p| p.set(false));
-            let _ = this.update(cx, |w, cx| if w.settings_page == Page::AssistantWriting { refresh_list(); cx.notify(); });
+            let _ = this.update(cx, |w, cx| if w.settings_page == Page::AssistantWriting { refresh_presets(cx); cx.notify(); });
         }).detach();
     }
     // 助手不在这里了（MarginAI › 助手）；写作设置里的助手卡片只为旧数据留着。
@@ -380,7 +396,10 @@ fn rename_preset(w: &mut Workspace, cx: &mut Context<Workspace>) {
         let Some(name) = value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) else { return };
         menu::dispatch(move |w, _, cx| {
             change(w, cx, |p| p.set_setting("name", json!(name)));
-            if let Some(o) = open() { change_settings(|s| { s.names.insert(o.id.clone(), name); }); }
+            if let Some(o) = open() {
+                change_settings(|s| { s.names.insert(o.id.clone(), name.clone()); });
+                relist(|l| if let Some(x) = l.iter_mut().find(|x| x.id == o.id) { x.name = name; });
+            }
         });
     }) { toast(w, tr("无法打开名称设置", "Could not open name settings"), cx); }
 }
@@ -423,6 +442,7 @@ fn delete_preset(w: &mut Workspace, cx: &mut Context<Workspace>) {
     let Some(o) = open() else { return };
     if let Err(e) = library::delete(&dir(), &o.id) { return toast(w, &e, cx); }
     change_settings(|s| { if s.preset == o.id { s.preset.clear(); } s.names.remove(&o.id); });
+    relist(|l| l.retain(|x| x.id != o.id));
     OPEN.with(|x| x.borrow_mut().take());
     super::super::settings_back(w, cx);
 }

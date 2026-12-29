@@ -11,6 +11,7 @@ use gpui::{prelude::FluentBuilder, *};
 
 use crate::{app::Workspace, settings::{Page, prefs, row_chevron, row_ink, tr}, theme::{self, Theme, craft}, ui};
 use super::{Field, general, menu, sheet, writing::{delete_card, in_use, intern, line}};
+use super::super::held::{self, Held};
 
 const STYLE_EDIT: &str = "image-style-edit";
 const STYLE_COPY: &str = "image-style-copy";
@@ -27,7 +28,7 @@ const NEGATIVE_EXAMPLE: &str = "long hair, glasses, hat";
 const MAX_CHIPS: usize = 16;
 
 thread_local! {
-    static LIB: RefCell<Option<Library>> = const { RefCell::new(None) };
+    static LIB: RefCell<Held<Library>> = const { RefCell::new(Held::new(|| Library::load(&dir()))) };
     /// 正在看的画风、人物的标识。
     static STYLE: RefCell<String> = const { RefCell::new(String::new()) };
     static PERSON: RefCell<String> = const { RefCell::new(String::new()) };
@@ -35,14 +36,9 @@ thread_local! {
 
 fn dir() -> std::path::PathBuf { super::super::assist::dir() }
 fn english() -> bool { prefs().english }
-pub(crate) fn lib() -> Library { LIB.with(|l| l.borrow_mut().get_or_insert_with(|| Library::load(&dir())).clone()) }
+pub(crate) fn lib() -> Library { held::get(&LIB) }
 fn change(f: impl FnOnce(&mut Library)) {
-    LIB.with(|l| {
-        let mut l = l.borrow_mut();
-        let lib = l.get_or_insert_with(|| Library::load(&dir()));
-        f(lib);
-        if let Err(e) = lib.save(&dir()) { log::warn!("Could not save image prompts: {e}"); }
-    });
+    held::change(&LIB, |lib| { f(lib); if let Err(e) = lib.save(&dir()) { log::warn!("Could not save image prompts: {e}"); } });
 }
 /// 配图卡片上「优化描述」开不开（记在 `imagine.json`）。
 pub(crate) fn set_optimize(on: bool) { change(|l| l.optimize = on); }
@@ -66,8 +62,10 @@ fn blurb(id: &str) -> Option<&'static str> {
     })
 }
 
-/// 进图像的几页都重读一次（另一台设备可能改过）。
-pub fn opened() { LIB.with(|l| *l.borrow_mut() = Some(Library::load(&dir()))); }
+/// 进图像的几页都在后台重读一次（另一台设备可能改过）。
+pub fn opened(cx: &mut Context<Workspace>) { held::refresh(&LIB, cx); }
+pub fn warm(cx: &mut Context<Workspace>) { if !held::loaded(&LIB) { held::read(&LIB, || Library::load(&dir()), |_, _| {}, cx); } }
+pub fn forget() { held::forget(&LIB); }
 
 pub fn title(page: Page) -> &'static str {
     match page {

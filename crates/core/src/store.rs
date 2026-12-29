@@ -364,10 +364,10 @@ fn write_atomic_raw(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     let result = (|| -> Result<()> {
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        crate::file_io::sync(&file)?;
         std::fs::rename(&tmp, path)?;
         #[cfg(unix)]
-        if let Some(parent) = path.parent() { std::fs::File::open(parent)?.sync_all()?; }
+        if let Some(parent) = path.parent() { crate::file_io::sync(&std::fs::File::open(parent)?)?; }
         Ok(())
     })();
     if result.is_err() { let _ = std::fs::remove_file(&tmp); }

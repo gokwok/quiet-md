@@ -399,6 +399,32 @@ unsafe extern "C" { fn CGImageRelease(image: *mut CGImage); }
 #[link(name = "CoreImage", kind = "framework")]
 unsafe extern "C" {}
 
+use super::pictures::Shared;
+fn context() -> *mut AnyObject {
+    static CONTEXT: std::sync::OnceLock<Shared> = std::sync::OnceLock::new();
+    CONTEXT.get_or_init(|| Shared(unsafe { msg_send![AnyClass::get(c"CIContext").unwrap(), context] })).get()
+}
+
+/// 头像的模糊版先在后台做好（`warm.rs`）：第一次做要建 CIContext、编译滤镜，几十毫秒，不占第一次换页的那一下。
+pub fn warm(cx: &mut gpui::Context<crate::app::Workspace>) {
+    let Some(picture) = AVATAR.with(|a| a.borrow().as_ref().filter(|a| !a.blurred).and_then(|a| unsafe { objc2::rc::Retained::retain(msg_send![a.img, image]) })).map(Shared) else { return };
+    let made = cx.background_executor().spawn_with_priority(gpui::Priority::Low, async move {
+        let picture = picture;
+        let blur = objc2::rc::autoreleasepool(|_| unsafe { objc2::rc::Retained::retain(blur_image(objc2::rc::Retained::as_ptr(&picture.0).cast_mut())) }).map(Shared);
+        (picture, blur)
+    });
+    cx.spawn(async move |_, _| {
+        let (picture, Some(blur)) = made.await else { return };
+        AVATAR.with(|a| if let Some(a) = a.borrow_mut().as_mut().filter(|a| !a.blurred) { unsafe {
+            // 做的时候换了头像：这张不要。
+            let now: *mut AnyObject = msg_send![a.img, image];
+            if !std::ptr::eq(now, objc2::rc::Retained::as_ptr(&picture.0)) { return; }
+            let _: () = msg_send![a.blur, setImage: &*blur.0];
+            a.blurred = true;
+        } });
+    }).detach();
+}
+
 /// 一张图（立起来的头像）的高斯模糊版，大小不变。
 unsafe fn blur_image(picture: *mut AnyObject) -> *mut AnyObject {
     unsafe {
@@ -414,10 +440,7 @@ unsafe fn blur_image(picture: *mut AnyObject) -> *mut AnyObject {
         let radius: *mut AnyObject = msg_send![AnyClass::get(c"NSNumber").unwrap(), numberWithDouble: 4. * scale];
         let _: () = msg_send![filter, setValue: radius, forKey: ns_string("inputRadius")];
         let output: *mut AnyObject = msg_send![filter, outputImage];
-        thread_local! {
-            static CONTEXT: objc2::rc::Retained<AnyObject> = unsafe { msg_send![AnyClass::get(c"CIContext").unwrap(), context] };
-        }
-        let out: *mut CGImage = CONTEXT.with(|context| msg_send![&**context, createCGImage: output, fromRect: extent]);
+        let out: *mut CGImage = msg_send![context(), createCGImage: output, fromRect: extent];
         if out.is_null() { return std::ptr::null_mut(); }
         let image: *mut AnyObject = msg_send![AnyClass::get(c"UIImage").unwrap(), imageWithCGImage: out, scale: scale, orientation: 0isize];
         CGImageRelease(out);

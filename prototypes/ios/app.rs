@@ -26,6 +26,8 @@ pub mod general;
 pub mod lock;
 pub mod folder_icons;
 pub mod glass;
+mod held;
+mod pictures;
 pub mod hub;
 pub mod keybar;
 pub mod masonry;
@@ -51,6 +53,7 @@ pub mod stylepanel;
 pub mod format;
 pub mod voice;
 pub mod background;
+mod warm;
 mod washi;
 
 /// 只有 iOS 用的图标（`prototypes/ios/glyphs`），不放进根 `assets/` 以免打进桌面包；路径照 `assets/` 里的写，先于它们查。
@@ -112,7 +115,8 @@ pub fn run() {
                 if let Some(handle) = handle.downcast::<Workspace>() { let _ = handle.update(cx, |w, _, cx| { w.flush(cx); }); }
             }
         }).detach();
-        cx.open_window(WindowOptions::default(), |window, cx| cx.new(|cx| crate::app::Workspace::new(window, cx))).expect("open iOS window");
+        let window = cx.open_window(WindowOptions::default(), |window, cx| cx.new(|cx| crate::app::Workspace::new(window, cx))).expect("open iOS window");
+        warm::start(window, cx);
     });
 }
 

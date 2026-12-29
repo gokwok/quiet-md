@@ -22,7 +22,7 @@ const ICONS: [(&str, &str, Option<&str>, &[u8]); 8] = [
     ("雾蓝", "Slate", Some("wu"), include_bytes!("icons/LargeWu.png")),
     ("宣纸", "Paper", Some("xuan"), include_bytes!("icons/LargeXuan.png")),
 ];
-// 刚点的那一个：系统换图标是异步的，不等它。
+// 现在用着的，或者刚点的那一个（系统换图标是异步的，不等它）。图标只在这里换；问系统是一次跨进程调用，要几毫秒，只问一次。
 thread_local! { static PICKED: Cell<Option<usize>> = const { Cell::new(None) }; }
 
 fn app() -> *mut AnyObject { unsafe { msg_send![AnyClass::get(c"UIApplication").unwrap(), sharedApplication] } }
@@ -31,12 +31,19 @@ fn current() -> usize {
     if let Some(i) = PICKED.with(|p| p.get()) { return i }
     let name = unsafe {
         let s: *mut AnyObject = msg_send![app(), alternateIconName];
-        if s.is_null() { return 0 }
-        let c: *const std::ffi::c_char = msg_send![s, UTF8String];
-        std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned()
+        let c: *const std::ffi::c_char = if s.is_null() { std::ptr::null() } else { msg_send![s, UTF8String] };
+        (!c.is_null()).then(|| std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned())
     };
     // 认不出的键（旧版本的备用图标）当作主图标。
-    ICONS.iter().position(|i| i.2 == Some(name.as_str())).unwrap_or(0)
+    let at = ICONS.iter().position(|i| i.2 == name.as_deref()).unwrap_or(0);
+    PICKED.with(|p| p.set(Some(at)));
+    at
+}
+
+/// 启动后闲下来先问好、把小样解好码（`warm.rs`），打开外观页时就是现成的。
+pub fn warm(cx: &App) {
+    current();
+    cx.background_executor().spawn_with_priority(Priority::Low, async { image(0); }).detach();
 }
 
 fn set(i: usize) {

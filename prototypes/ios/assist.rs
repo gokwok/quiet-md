@@ -130,9 +130,7 @@ pub fn menu_action(id: &str, w: &mut Workspace, window: &mut Window, cx: &mut Co
         SEND => {
             let input = card::text();
             if input.trim().is_empty() { return true; }
-            let mut s = Settings::load(&dir());
-            s.last = input.clone();
-            if let Err(e) = s.save(&dir()) { log::warn!("Could not save assistant settings: {e}"); }
+            assistant::writing::change_latest(|s| s.last = input.clone());
             editor.update(cx, |ed, cx| start(ed, input, cx));
         }
         CLOSE | DISCARD => { if let Some(mut job) = JOB.with(|j| j.borrow_mut().take()) { ghost(&mut job); } editor.update(cx, |_, cx| cx.notify()); }
@@ -619,5 +617,4 @@ pub fn mark() -> Hsla { Theme::primary() }
 /// 预览里的块淡入、写完时整体落定用的曲线。
 pub fn ease_out_quint() -> impl Fn(f32) -> f32 { |t| 1. - (1. - t).powi(5) }
 
-pub fn settings() -> Settings { Settings::load(&dir()) }
 pub fn save(s: &Settings) { if let Err(e) = s.save(&dir()) { log::warn!("Could not save assistant settings: {e}"); } }

@@ -424,8 +424,7 @@ fn image_path_uncached(src: &str) -> Option<String> {
             let f = |v: u8| (v as i32 + d).clamp(0, 255) as u8;
             if let Some(c) = PremultipliedColorU8::from_rgba(f(px.red()), f(px.green()), f(px.blue()), 255) { *px = c; }
         }
-        std::fs::create_dir_all(cache_dir()).ok()?;
-        std::fs::write(&path, pm.encode_png().ok()?).ok()?;
+        super::washi::cache_file(&path, |temp| std::fs::write(temp, pm.encode_png().ok()?).ok())?;
     }
     Some(path.to_string_lossy().to_string())
 }
@@ -658,8 +657,7 @@ pub fn tape_image(pattern: &str, color: &str) -> Option<String> {
             _ => {}
         }
     }
-    std::fs::create_dir_all(cache_dir()).ok()?;
-    std::fs::write(&path, pm.encode_png().ok()?).ok()?;
+    super::washi::cache_file(&path, |temp| std::fs::write(temp, pm.encode_png().ok()?).ok())?;
     Some(path.to_string_lossy().to_string())
 }
 
@@ -811,8 +809,7 @@ pub(super) fn doodle_image(color: &str) -> Option<String> {
     }
     let paint = Paint { shader: Shader::SolidColor(Color::from_rgba8((v >> 16) as u8, (v >> 8) as u8, v as u8, 200)), anti_alias: true, ..Default::default() };
     pm.stroke_path(&pb.finish()?, &paint, &Stroke { width: 4.5, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() }, Transform::identity(), None);
-    std::fs::create_dir_all(cache_dir()).ok()?;
-    std::fs::write(&path, pm.encode_png().ok()?).ok()?;
+    super::washi::cache_file(&path, |temp| std::fs::write(temp, pm.encode_png().ok()?).ok())?;
     Some(path.to_string_lossy().to_string())
 }
 
@@ -891,8 +888,7 @@ fn doodle_variant(kind: Doodle, color: &str) -> Option<(String, f32, f32)> {
     }
     let paint = Paint { shader: Shader::SolidColor(Color::from_rgba8((v >> 16) as u8, (v >> 8) as u8, v as u8, 210)), anti_alias: true, ..Default::default() };
     pm.stroke_path(&pb.finish()?, &paint, &stroke(width), Transform::identity(), None);
-    std::fs::create_dir_all(cache_dir()).ok()?;
-    std::fs::write(&path, pm.encode_png().ok()?).ok()?;
+    super::washi::cache_file(&path, |temp| std::fs::write(temp, pm.encode_png().ok()?).ok())?;
     Some((path.to_string_lossy().to_string(), w, h))
 }
 

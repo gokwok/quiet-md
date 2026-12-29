@@ -106,6 +106,16 @@ unsafe fn shadow(view: *mut AnyObject, bounds: CGRect, radius: f64) {
     }
 }
 
+/// 卡片上各样东西多大：纸、纸上的字号、腰封和胶带。提前解图（`stylepanel::ahead`）也按这个来。
+pub(in super::super) struct Parts { pub sheet: CGSize, pub title: f64, pub cover: CGSize, pub tape: CGSize }
+pub(in super::super) fn parts(w: f64, h: f64, gallery: bool) -> Parts {
+    let (sw, sh) = if gallery { (w * 0.41, h * 0.6) } else { (w - 7., h - 7.) };
+    Parts {
+        sheet: CGSize::new(sw, sh), title: if gallery { (sw * 0.16).clamp(9., 14.) } else { (sw * 0.12).clamp(9., 12.) },
+        cover: CGSize::new(sw * 1.6, sw * 0.27), tape: CGSize::new(sh * 0.62, (sw * 0.2).clamp(8., 18.)),
+    }
+}
+
 /// 一套样式的样子（照 Craft 样式图库，IMG_9340–9342）：整块铺背景，中间一张窄窄的纸，纸外一圈半透明的玻璃边；
 /// 纸上左上角是用这套字体写的名字，有封面时斜着横过一条封面当腰封，分隔符是胶带就斜着贴一条（下端出纸边），
 /// 是涂鸦就在纸下部画一笔带小圈的线（照 Gingerbread，IMG_9341）；普通的线不画。主面板「样式」那一格（`Stack`）的纸几乎贴满，下半截出了格子。
@@ -120,7 +130,8 @@ pub(super) unsafe fn preview(parent: *mut AnyObject, frame: CGRect, card: &Card,
         let fallback = Fill::Gradient(shade(card.paper, -0.07), shade(card.paper, -0.13), 2);
         let background = fill(shell, bounds, card.fill.as_ref().unwrap_or(&fallback), radius);
         if card.faded && card.fill.is_some() { fill(background, bounds, &Fill::Color(card.paper.opacity(FADED_PAPER_OPACITY)), 0.); }
-        let (sw, sh, sx, sy) = if gallery { (w * 0.41, h * 0.6, w * 0.295, h * 0.19) } else { (w - 7., h - 7., 3.5, 3.5) };
+        let Parts { sheet: CGSize { width: sw, height: sh }, title: size, cover: band_size, tape: tape_size } = parts(w, h, gallery);
+        let (sx, sy) = if gallery { (w * 0.295, h * 0.19) } else { (3.5, 3.5) };
         if gallery {
             // 纸外那圈玻璃边：浅白的一层加一道细亮边。
             let rim = fill(background, rect(sx - 4., sy - 4., sw + 8., sh + 8.), &Fill::Color(white().opacity(0.26)), 9.);
@@ -131,7 +142,6 @@ pub(super) unsafe fn preview(parent: *mut AnyObject, frame: CGRect, card: &Card,
         shadow(page, sheet_rect, 6.);
         let sheet = gradient(page, sheet_rect, &[shade(card.paper, 0.025), card.paper], (0.18, 0.08), (0.9, 1.), if gallery { 5. } else { 6. });
         let margin = sw * 0.1;
-        let size = if gallery { (sw * 0.16).clamp(9., 14.) } else { (sw * 0.12).clamp(9., 12.) };
         let title = label(sheet, rect(margin, sw * 0.07, sw - 2. * margin, size * 2.6), &card.name, font(size, 0.42, card.design), ui_color(paper_label(card.paper, card.ink)), 0);
         let _: () = msg_send![title, setNumberOfLines: 2isize];
         let _: () = msg_send![title, sizeToFit];
@@ -142,14 +152,13 @@ pub(super) unsafe fn preview(parent: *mut AnyObject, frame: CGRect, card: &Card,
         let below = top.origin.y + top.size.height + 5.;
         if let Some(cover) = &card.cover {
             // 照 Craft（IMG_9345）：封面是斜着横过整张纸的一条「腰封」，两头出纸边，被纸的圆角裁掉。
-            let thick = sw * 0.27;
-            let band = fill(sheet, rect(-sw * 0.3, sh * 0.52 - thick / 2., sw * 1.6, thick), &Fill::Image(cover.clone()), 0.);
+            let band = fill(sheet, rect(-sw * 0.3, sh * 0.52 - band_size.height / 2., band_size.width, band_size.height), &Fill::Image(cover.clone()), 0.);
             let (s, c) = (-0.2f64).sin_cos();
             let _: () = msg_send![band, setTransform: CGAffineTransform { a: c, b: s, c: -s, d: c, tx: 0., ty: 0. }];
         }
         match &card.divider {
             MiniDivider::Tape(tape) => {
-                let (len, thick) = (sh * 0.62, (sw * 0.2).clamp(8., 18.));
+                let CGSize { width: len, height: thick } = tape_size;
                 let centre = (sw * 0.6, (below + sh) / 2. + sh * 0.12);
                 let swatch = fill(sheet, rect(centre.0 - len / 2., centre.1 - thick / 2., len, thick), tape, 0.);
                 torn_edges(swatch, CGSize::new(len, thick));

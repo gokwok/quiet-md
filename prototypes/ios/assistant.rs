@@ -53,14 +53,24 @@ pub fn parent(page: Page) -> Option<Page> {
     match page { Page::AssistantVoices | Page::AssistantRole => Some(Page::AssistantSpeech), Page::AssistantAvatar => Some(roles::avatars_parent()), Page::AssistantModels => Some(text::models_parent()), Page::AssistantProvider => Some(Page::AssistantText), Page::AssistantDetail => Some(Page::AssistantList), Page::AssistantStyle | Page::AssistantPerson => Some(Page::AssistantImage), _ => None }
 }
 
+/// 启动后闲下来（`warm.rs`）：全局库已经建好的，先在后台读好各页要的几份（顺带做这次启动的迁移），第一次点进去不用等。
+/// 还没有全局库（没用过 MarginAI）就不碰，免得替用户在 iCloud 里建目录。
+pub fn warm(cx: &mut Context<Workspace>) {
+    if !fdl_ai::global::dir().is_dir() { return; }
+    list::warm(cx);
+    prompts::warm(cx);
+    writing::warm(cx);
+    roles::warm(cx);
+}
+
 /// 打开 MarginAI 设置的某一页时：重新看一眼钥匙串，文本页顺便取模型列表。
 pub fn opened(page: Page, cx: &mut Context<Workspace>) {
     match page {
-        Page::AssistantSpeech => { refresh_key_status(); roles::reload(); }
-        Page::AssistantList | Page::AssistantDetail => { list::opened(); prompts::opened(); roles::reload(); }
+        Page::AssistantSpeech => { refresh_key_status(); roles::reload(cx); }
+        Page::AssistantList | Page::AssistantDetail => { list::opened(cx); prompts::opened(cx); roles::reload(cx); writing::refresh_presets(cx); }
         // 空间设置的「默认助手」菜单列的也是这些助手。
-        Page::Library => list::opened(),
-        Page::AssistantImage | Page::AssistantStyle | Page::AssistantPerson => { image::opened(); prompts::opened(); }
+        Page::Library => list::opened(cx),
+        Page::AssistantImage | Page::AssistantStyle | Page::AssistantPerson => { image::opened(); prompts::opened(cx); }
         Page::AssistantText | Page::AssistantModels | Page::AssistantProvider => { if page == Page::AssistantText { computer::opened(); } text::opened(page, cx) }
         Page::AssistantWriting | Page::AssistantPreset | Page::AssistantEntries | Page::AssistantEntry | Page::AssistantRegexes | Page::AssistantRegex | Page::AssistantCard => writing::opened(page, cx),
         _ => {}

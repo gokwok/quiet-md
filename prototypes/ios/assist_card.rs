@@ -151,7 +151,8 @@ fn place(frame: Bounds<Pixels>, window: &Window) {
         if !card.shown {
             card.shown = true;
             refresh(card);
-            let last = library::Settings::load(&super::dir()).last;
+            super::super::menu::dispatch(|_, _, cx| super::super::assistant::writing::renew(reface, cx));
+            let last = super::super::assistant::writing::settings().last;
             let _: () = msg_send![card.text, setText: ns_string(&last)];
             changed(card.text as usize, card.hint as usize, card.send as usize);
             let _: () = msg_send![parent, bringSubviewToFront: card.view];
@@ -299,14 +300,16 @@ unsafe fn layout(card: &Card, w: f64) {
     }
 }
 
+/// 露着面时三颗按钮照新读到的设置换一遍。
+fn reface() { CARD.with(|c| if let Some(card) = c.borrow().as_ref().filter(|c| c.shown && !c.handed) { unsafe { refresh(card); layout(card, f64::from(card.frame.size.width)); } }); }
+
 /// 三颗按钮的标题和菜单照当前的设置重画。选了哪一项就存下来。
 unsafe fn refresh(card: &Card) {
     unsafe {
-        let dir = super::dir();
-        let s = library::Settings::load(&dir);
+        let s = super::super::assistant::writing::settings();
         let default = tr("默认", "Default");
         let mut presets = vec![(String::new(), default.to_owned())];
-        presets.extend(library::presets(&dir, &s.names).into_iter().map(|l| (l.id, l.name)));
+        presets.extend(super::super::assistant::writing::presets().into_iter().map(|l| (l.id, l.name)));
         let preset_name = presets.iter().find(|(id, _)| *id == s.preset).map_or(default.to_owned(), |(_, n)| n.clone());
         // 助手：MarginAI › 助手 里的（只用名字和设定）；选的记在写作设置里，和空间的默认助手无关。
         let all = super::super::assistant::list::all();
@@ -332,9 +335,7 @@ unsafe fn refresh(card: &Card) {
             for (id, name) in items {
                 let picked = id.clone();
                 let handler = block2::RcBlock::new(move |_action: *mut AnyObject| {
-                    let mut s = library::Settings::load(&super::dir());
-                    pick(&mut s, picked.clone());
-                    super::save(&s);
+                    super::super::assistant::writing::change_latest(|s| pick(s, picked.clone()));
                     CARD.with(|c| if let Some(card) = c.borrow().as_ref() { refresh(card); layout(card, f64::from(card.frame.size.width)); });
                 });
                 let action: *mut AnyObject = msg_send![AnyClass::get(c"UIAction").unwrap(), actionWithTitle: ns_string(name), image: std::ptr::null_mut::<AnyObject>(), identifier: std::ptr::null_mut::<AnyObject>(), handler: &*handler];

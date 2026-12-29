@@ -89,7 +89,7 @@ struct Page {
     /// 展开了步骤的条目。
     expanded: HashSet<usize>,
     /// 最近的对话（历史菜单），打开历史菜单前算好。
-    recent: Vec<(String, String)>,
+    recent: Option<Vec<(String, String)>>,
     /// 展开了改动列表的条目。
     listed: HashSet<usize>,
     /// 要回滚的那条，之后又被手动改过的几篇：先问一次。
@@ -165,12 +165,12 @@ fn show(_: &mut Workspace, entry: Vec<Resource>, _: &mut Window, cx: &mut Contex
         let same = p.as_ref().is_some_and(|p| p.entry == entry);
         if same { if let Some(p) = p.as_mut() { p.space = space; } } else {
             if let Some(p) = p.as_mut() { save_live(p); }
-            *p = Some(Page { chat: fresh(), resources: entry.clone(), entry, space, live: None, shaped: HashMap::new(), expanded: HashSet::new(), recent: vec![], listed: HashSet::new(), asking: None });
+            *p = Some(Page { chat: fresh(), resources: entry.clone(), entry, space, live: None, shaped: HashMap::new(), expanded: HashSet::new(), recent: None, listed: HashSet::new(), asking: None });
         }
     });
     let fresh = PAGE.with(|p| p.borrow().as_ref().is_some_and(|p| !p.chat.started()));
     if fresh { card::focus(); }
-    refresh_recent();
+    refresh_recent(cx);
     OPEN.with(|o| o.set(true));
     MOTION.with(|m| m.set(Some((true, None))));
     FOLLOW.with(|f| f.set(true));
@@ -196,9 +196,18 @@ fn close(cx: &mut Context<Workspace>) {
     cx.notify();
 }
 
-fn refresh_recent() {
-    let list: Vec<(String, String)> = chat::list(&dir()).into_iter().take(CHATS.len()).map(|c| (c.id.clone(), c.name())).collect();
-    PAGE.with(|p| if let Some(p) = p.borrow_mut().as_mut() { p.recent = list; });
+/// 重新列一遍以前的对话：每段的文件都要读出来才知道名字和先后，所以在后台读；晚到的旧结果不要。
+fn refresh_recent(cx: &mut Context<Workspace>) {
+    thread_local! { static RUN: Cell<u64> = const { Cell::new(0) }; }
+    let run = RUN.with(|r| { r.set(r.get() + 1); r.get() });
+    let dir = dir();
+    let list = cx.background_spawn(async move { chat::list(&dir).into_iter().take(CHATS.len()).map(|c| (c.id.clone(), c.name())).collect::<Vec<_>>() });
+    cx.spawn(async move |this, cx| {
+        let list = Some(list.await);
+        if RUN.with(Cell::get) != run { return; }
+        let changed = PAGE.with(|p| p.borrow_mut().as_mut().is_some_and(|p| { let changed = p.recent != list; p.recent = list; changed }));
+        if changed { let _ = this.update(cx, |_, cx| cx.notify()); }
+    }).detach();
 }
 
 /// 系统菜单、玻璃钮点了。
@@ -229,7 +238,7 @@ pub fn menu_action(id: &str, w: &mut Workspace, window: &mut Window, cx: &mut Co
                 p.resources = p.entry.clone();
                 (p.shaped, p.expanded, p.listed, p.asking) = (HashMap::new(), HashSet::new(), HashSet::new(), None);
             });
-            refresh_recent();
+            refresh_recent(cx);
             cx.notify();
         }
         _ if let Some(i) = REMOVE.iter().position(|r| *r == id) => {
@@ -256,7 +265,7 @@ pub fn menu_action(id: &str, w: &mut Workspace, window: &mut Window, cx: &mut Co
         UNDO_CANCEL => { with(&mut |p| p.asking = None); cx.notify(); }
         CONFIRM_OK | CONFIRM_CANCEL => answer(id == CONFIRM_OK, cx),
         _ if let Some(i) = CHATS.iter().position(|c| *c == id) => {
-            let target = PAGE.with(|p| p.borrow().as_ref().and_then(|p| p.recent.get(i).map(|(id, _)| id.clone())));
+            let target = PAGE.with(|p| p.borrow().as_ref().and_then(|p| p.recent.as_ref()?.get(i).map(|(id, _)| id.clone())));
             if let Some(c) = target.and_then(|id| chat::load(&dir(), &id)) {
                 with(&mut |p| {
                     save_live(p);
@@ -326,9 +335,9 @@ fn shelf(w: &Workspace, resources: &[Resource], a: &Assistant, at: u64, cx: &App
 }
 
 /// 这个助手在这个空间里以前的对话（不含 `now` 这一段），最近的 `PAST` 段，给 `memory_search` 找。没记助手的旧对话算内置的。
-fn past(assistant: &str, now: &str) -> Vec<run::Past> {
+fn past(dir: &std::path::Path, assistant: &str, now: &str) -> Vec<run::Past> {
     const PAST: usize = 100;
-    chat::list(&dir()).into_iter().filter(|c| c.id != now && c.assistant.as_deref().unwrap_or(fdl_ai::assistants::BUILTIN) == assistant).take(PAST)
+    chat::list(dir).into_iter().filter(|c| c.id != now && c.assistant.as_deref().unwrap_or(fdl_ai::assistants::BUILTIN) == assistant).take(PAST)
         .map(|c| run::Past { title: c.name(), turns: c.history(), id: c.id }).collect()
 }
 
@@ -370,7 +379,6 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     let at = now();
     let mut shelf = shelf(w, &resources, &a, at, cx);
     shelf.model = assistant::text::display(a.model.as_ref(), &model);
-    shelf.past = past(&a.id, &c.id);
     // 电脑：配了才有；这段对话在上面有自己的工作目录。
     let computer = assistant::computer::config().map(|cfg| (cfg, fdl_ai::computer::workdir(&c.id)));
     shelf.computer = computer.is_some();
@@ -391,7 +399,12 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
     let turn = TURN.with(|t| { t.set(t.get() + 1); t.get() });
     let gen_id = new_id();
     let (tx, mut rx) = mpsc::unbounded::<Up>();
-    let call = assistant::llm::runtime().spawn(drive(core, shelf, input.clone(), history, (base, key, model.clone(), effort), computer, gen_id, tx));
+    // 以前的对话要一个个文件读，不在主线程读：到了运行时上、开口之前补上。
+    let (chats, who, now, said, to) = (dir(), a.id.clone(), c.id.clone(), input.clone(), (base, key, model.clone(), effort));
+    let call = assistant::llm::runtime().spawn(async move {
+        shelf.past = tokio::task::spawn_blocking(move || past(&chats, &who, &now)).await.unwrap_or_default();
+        drive(core, shelf, said, history, to, computer, gen_id, tx).await;
+    });
     let ticket = super::background::begin(super::background::Kind::Assistant, "MarginAI".into(), tr("助手正在想", "Assistant thinking"), 2, move || halted(turn));
     PAGE.with(|p| if let Some(p) = p.borrow_mut().as_mut() {
         // 说第一句时助手定下来。
@@ -412,7 +425,7 @@ fn send(w: &mut Workspace, input: String, cx: &mut Context<Workspace>) {
             let fresh = PAGE.with(|p| p.borrow_mut().as_mut().is_some_and(|p| p.live.as_ref().is_some_and(|l| l.turn == turn) && { apply(p, u); true }));
             if !fresh { return; }
             let _ = this.update(cx, |_, cx| cx.notify());
-            if end { refresh_recent(); return; }
+            if end { let _ = this.update(cx, |_, cx| refresh_recent(cx)); return; }
         }
     }).detach();
 }
@@ -641,8 +654,9 @@ fn content(p: &Page, w: &Workspace, settled: bool, window: &mut Window, cx: &mut
     let keyboard = (window.viewport_size().height - super::visible_height(window)).max(px(0.));
     let bottom = keyboard.max(super::insets().bottom) + px(8.);
     // 顶栏：左边历史，中间标题，右边新对话和关闭。玻璃钮在滑到位后才放（`app.rs` 那时才放行玻璃）。
-    let history: Vec<menu::Item> = if p.recent.is_empty() { vec![menu::Item::new("margin-none", tr("还没有对话", "No chats yet"), "", 0).disabled()] } else {
-        p.recent.iter().enumerate().map(|(i, (id, name))| menu::Item::new(CHATS[i], if name.is_empty() { tr("新对话", "New chat").to_owned() } else { name.clone() }, "", 0).checked(*id == p.chat.id)).collect()
+    let recent = p.recent.as_deref().unwrap_or_default();
+    let history: Vec<menu::Item> = if recent.is_empty() { vec![menu::Item::new("margin-none", if p.recent.is_none() { tr("正在读取…", "Loading…") } else { tr("还没有对话", "No chats yet") }, "", 0).disabled()] } else {
+        recent.iter().enumerate().map(|(i, (id, name))| menu::Item::new(CHATS[i], if name.is_empty() { tr("新对话", "New chat").to_owned() } else { name.clone() }, "", 0).checked(*id == p.chat.id)).collect()
     };
     let history = if p.chat.items.is_empty() { history } else { let mut h = history; h.push(menu::Item::new(DELETE, tr("删除这段对话", "Delete this chat"), "trash", 1).danger()); h };
     let a = who(&p.chat, p.space.as_deref());

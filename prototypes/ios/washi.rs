@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 fn cache_dir() -> PathBuf { std::env::temp_dir().join("quiet-md-washi-v5") }
 
-fn cache_file(path: &Path, write: impl FnOnce(&Path) -> Option<()>) -> Option<()> {
+/// 先写到旁边再改名：前台和后台可能同时要同一张，谁都不会读到半张。
+pub(super) fn cache_file(path: &Path, write: impl FnOnce(&Path) -> Option<()>) -> Option<()> {
     if path.is_file() { return Some(()); }
     fs::create_dir_all(path.parent()?).ok()?;
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));

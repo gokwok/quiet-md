@@ -24,11 +24,14 @@ iOS 自己的代码在本目录，补丁里只留挂接点：
 | `search.rs` | 手机上的整页搜索：输入框从页面上的搜索条滑上来，结果行带高亮、摘要和命中次数 |
 | `appicon.rs`、`icons/` | 应用图标「¶」的八种底色（朱 / 墨 / 墨绿 / 靛青 / 茄紫 / 赭石 / 雾蓝 / 宣纸，主屏名 Margin）：母版 SVG、打进包的 PNG 和设置里用的大图（`icons/build.sh` 重出），和设置 › 外观里换图标的那一行 |
 | `panel.rs` | 原生玻璃面板的控件：标题栏、分段、色点、行、缩略图、卡片、统计行 |
+| `pictures.rs` | 面板里的图：在后台按要显示的大小解好码再放进去，不在主线程解原尺寸的照片 |
 | `info.rs` | 文档信息（照 Craft 的「统计」）：底部一张原生玻璃卡片和下面的压暗 |
 | `cmdmenu.rs` | 命令列表（照 Craft）：「/」卡片、块动作栏「添加」、「@」提及和编号菜单共用的原生玻璃列表，行由 `touch.rs`、`editor_cards.rs` 给 |
 | `stylepanel.rs` | 「样式」面板的各页和动作（照 Craft 的文档样式） |
 | `glass.rs` | 原生 Liquid Glass：把 `UIGlassEffect` 的视图盖在 GPUI 画面之上，和 GPUI 元素对位 |
 | `pace.rs` | GPUI 的出帧：连着画的时候向它的 display link 要 120Hz |
+| `warm.rs` | 启动后闲下来，在后台先备好第一次用才准备的东西：图标、字体、头像模糊、MarginAI 的文件 |
+| `held.rs` | 从文件读来、界面要用的一份：读过的留着当场给，打开页面时在后台重读，有变化才重画；改之前先读到最新的 |
 | `shot.rs` | 换页和退场：旧页拍成原生快照，和新页（Metal 视图）一起交给 Core Animation 推；收面板的退场；玻璃所在的那一层 |
 | `keybar.rs` | 键盘上方的工具条 |
 | `editor_surface.rs`、`EditorSurface.m`、`selection.rs`、`editor_panels.rs` | iOS 26 起的编辑浮层。UIKit 绘制玻璃、按钮、输入框和可滚动的列表，动作回到当前编辑器。 |

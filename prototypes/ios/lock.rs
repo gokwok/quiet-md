@@ -24,11 +24,16 @@ static ASK_ON_ACTIVE: AtomicBool = AtomicBool::new(true);
 /// 正在验证。
 static ASKING: AtomicBool = AtomicBool::new(false);
 
+/// 上次问到的（`kind`）。面容 ID 和密码要去系统设置里改，从后台回来时再问一次就够。
+static KIND: std::sync::Mutex<Option<Kind>> = std::sync::Mutex::new(None);
+
 /// 这台设备能用什么解锁。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind { FaceId, TouchId, OpticId, Passcode, Unavailable }
 
-pub fn kind() -> Kind {
+/// 问系统是一次跨进程调用，安全页每画一帧都要用，所以记着。
+pub fn kind() -> Kind { *KIND.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(ask_kind) }
+fn ask_kind() -> Kind {
     unsafe {
         let Some(class) = AnyClass::get(c"LAContext") else { return Kind::Unavailable };
         let ctx: *mut AnyObject = msg_send![class, new];
@@ -71,6 +76,7 @@ pub fn install() {
         let queue: *mut AnyObject = msg_send![AnyClass::get(c"NSOperationQueue").unwrap(), mainQueue];
         let background = block2::RcBlock::new(|_: *mut AnyObject| {
             UNLOCKED.store(false, Ordering::SeqCst);
+            *KIND.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if enabled() { cover(); ASK_ON_ACTIVE.store(true, Ordering::SeqCst); }
         });
         let active = block2::RcBlock::new(|_: *mut AnyObject| {

@@ -13,7 +13,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 #[path = "style_cards.rs"]
-mod style_cards;
+pub(super) mod style_cards;
 
 /// 一块的填充：纯色、两色渐变（方向同 `store::Backdrop::Gradient`）、图片文件。
 #[derive(Clone, PartialEq, Debug)]
@@ -200,7 +200,7 @@ fn photo_grid(w: f64, library: bool) -> (usize, f64, f64, f64) {
     let ch = (cw * if library { 0.66 } else { 0.62 }).clamp(42., 160.);
     (cols, cw, ch, ch + if library { 31. } else { 8. })
 }
-fn style_grid(w: f64) -> (usize, f64, f64) {
+pub(super) fn style_grid(w: f64) -> (usize, f64, f64) {
     let cols = if w < 540. { 2 } else { 3 };
     let card = (w - f64::from(PAD) * 2. - 12. * (cols - 1) as f64) / cols as f64;
     (cols, card, (card * 1.06).min(270.))
@@ -328,7 +328,11 @@ fn place(frame: Bounds<Pixels>, nodes: Vec<Node>, material: Material, window: &W
             if let Some(wash) = material.wash {
                 fill(content, self::rect(0., 0., rect.size.width, rect.size.height), &Fill::Color(wash), 30.);
             }
+            CELLS.with(|c| for cell in c.borrow_mut().iter_mut() { cell.used = false; });
+            LATER.with(|l| l.borrow_mut().clear());
             panel.scroll = build(content, &nodes, f64::from(frame.size.width), offset);
+            CELLS.with(|c| c.borrow_mut().retain(|cell| cell.used));
+            fill_later(window);
             // 里面能竖着滚的那块：先等下拉收起认不认（在顶上往下拖是收起，别的照常滚）。
             if let Some(scroll) = panel.scroll {
                 let pan: *mut AnyObject = msg_send![scroll, panGestureRecognizer];
@@ -463,8 +467,20 @@ unsafe fn round(view: *mut AnyObject, radius: f64) {
         let _: () = msg_send![layer, setMasksToBounds: true];
     }
 }
-/// 系统字体；`design` 是 serif / mono / rounded 时换成那一种设计。
-unsafe fn font(size: f64, weight: f64, design: &str) -> *mut AnyObject {
+/// 系统字体；`design` 是 serif / mono / rounded 时换成那一种设计。同一种字一直用同一个：换了设计的字体系统不替我们留着，
+/// 每新建一个，CoreText 头一次排字都要重新扫一遍字形表（图库五十张卡片就是上百毫秒）。
+pub(super) unsafe fn font(size: f64, weight: f64, design: &str) -> *mut AnyObject {
+    use super::pictures::Shared;
+    static FONTS: std::sync::Mutex<Vec<((u64, u64, String), Shared)>> = std::sync::Mutex::new(Vec::new());
+    let mut fonts = FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, font)) = fonts.iter().find(|((s, w, d), _)| *s == size.to_bits() && *w == weight.to_bits() && d == design) { return font.get(); }
+    unsafe {
+        let font = new_font(size, weight, design);
+        if let Some(kept) = objc2::rc::Retained::retain(font) { fonts.push(((size.to_bits(), weight.to_bits(), design.to_owned()), Shared(kept))); }
+        font
+    }
+}
+unsafe fn new_font(size: f64, weight: f64, design: &str) -> *mut AnyObject {
     unsafe {
         let base: *mut AnyObject = msg_send![AnyClass::get(c"UIFont").unwrap(), systemFontOfSize: size, weight: weight];
         let design = match design { "serif" => "NSCTFontUIFontDesignSerif", "mono" => "NSCTFontUIFontDesignMonospaced", "rounded" => "NSCTFontUIFontDesignRounded", _ => return base };
@@ -596,27 +612,6 @@ unsafe fn image_view(parent: *mut AnyObject, frame: CGRect, image: *mut AnyObjec
     }
 }
 
-// 调整面板时同一批图会反复用到。只留最近用过的，读不到的下次再试。
-unsafe fn file_image(path: &str) -> *mut AnyObject {
-    use objc2::rc::Retained;
-    thread_local! { static FILES: RefCell<Vec<(String, Retained<AnyObject>)>> = const { RefCell::new(Vec::new()) }; }
-    FILES.with(|files| unsafe {
-        let mut files = files.borrow_mut();
-        if let Some(i) = files.iter().rposition(|(p, _)| p == path) {
-            let item = files.remove(i);
-            let image = Retained::as_ptr(&item.1).cast_mut();
-            files.push(item);
-            return image;
-        }
-        let image: *mut AnyObject = msg_send![AnyClass::get(c"UIImage").unwrap(), imageWithContentsOfFile: ns_string(path)];
-        if let Some(owned) = Retained::retain(image) {
-            if files.len() >= 64 { let _ = Retained::autorelease_ptr(files.remove(0).1); }
-            files.push((path.to_owned(), owned));
-        }
-        image
-    })
-}
-
 /// 把一块填上，按 `radius` 剪圆角。
 unsafe fn fill(parent: *mut AnyObject, frame: CGRect, f: &Fill, radius: f64) -> *mut AnyObject {
     unsafe {
@@ -632,27 +627,21 @@ unsafe fn fill(parent: *mut AnyObject, frame: CGRect, f: &Fill, radius: f64) -> 
                 gradient(parent, frame, &[*a, *b], from, to, radius)
             }
             Fill::Image(path) => {
-                let image = file_image(path);
                 // 2 = UIViewContentModeScaleAspectFill
-                let v = image_view(parent, frame, image, 2);
+                let v = image_view(parent, frame, std::ptr::null_mut(), 2);
                 round(v, radius);
+                super::pictures::put(v, path, frame.size, super::pictures::Fit::Fill, |v, image| { let _: () = msg_send![v, setImage: image]; });
                 v
             }
             Fill::Tape(path) => {
                 let v = plain(parent, frame);
                 round(v, radius);
-                let mut image = file_image(path);
-                if !image.is_null() {
-                    let mut size: CGSize = msg_send![image, size];
-                    if frame.size.width * size.height > frame.size.height * size.width
-                        && let Some(wrapped) = super::washi::repeat_texture(std::path::Path::new(path))
-                    {
-                        let continuous = file_image(&wrapped.to_string_lossy());
-                        if !continuous.is_null() { image = continuous; size = msg_send![image, size]; }
-                    }
-                    let spans = super::washi::tile_spans(frame.size.width, frame.size.height, size.width, size.height);
-                    for (x, width) in spans { image_view(v, rect(x, 0., width, frame.size.height), image, 0); }
-                }
+                let CGSize { width, height } = frame.size;
+                super::pictures::put(v, path, frame.size, super::pictures::Fit::Tape, move |v, image| {
+                    if image.is_null() { return; }
+                    let size: CGSize = msg_send![image, size];
+                    for (x, span) in super::washi::tile_spans(width, height, size.width, size.height) { image_view(v, rect(x, 0., span, height), image, 0); }
+                });
                 v
             }
         }
@@ -777,9 +766,12 @@ unsafe fn build_floating(content: *mut AnyObject, nodes: &[Node], w: f64, offset
         let _: () = msg_send![view, setContentInset: insets];
         let _: () = msg_send![view, setVerticalScrollIndicatorInsets: insets];
         let _: () = msg_send![view, setContentSize: CGSize::new(w, full)];
+        let at = offset.y.clamp(0., (full - mid).max(0.));
+        SIGHT.with(|s| s.set((at - top, at + mid + bottom)));
         let _ = build(view, inner, w, CGPoint::new(0., 0.));
+        SIGHT.with(|s| s.set((0., f64::INFINITY)));
         let _: () = msg_send![content, addSubview: view];
-        let _: () = msg_send![view, setContentOffset: CGPoint::new(0., offset.y.clamp(0., (full - mid).max(0.)) - top)];
+        let _: () = msg_send![view, setContentOffset: CGPoint::new(0., at - top)];
         let _: () = msg_send![view, release];
         let bar = frosted(content, rect(0., 0., w, top), 3);
         build(bar, std::slice::from_ref(header), w, offset);
@@ -789,6 +781,53 @@ unsafe fn build_floating(content: *mut AnyObject, nodes: &[Node], w: f64, offset
         let _: () = msg_send![line, setBackgroundColor: ui(c"separatorColor")];
         SCROLL_TOP.with(|t| t.set(top));
         Some(view)
+    }
+}
+
+// 样式图库的一格（卡片、名字、按钮）。选中另一张时整页重排，但只有两格变了样，别的原样搬到新的一页上，不重新排字、重画。
+#[derive(PartialEq)]
+struct CellLook { card: Card, size: (f64, f64), on: bool, act: String, primary: Hsla, dark: bool }
+struct KeptCell { look: CellLook, view: objc2::rc::Retained<AnyObject>, used: bool }
+thread_local! { static CELLS: RefCell<Vec<KeptCell>> = const { RefCell::new(Vec::new()) }; }
+fn kept_cell(look: &CellLook) -> Option<objc2::rc::Retained<AnyObject>> {
+    CELLS.with(|c| c.borrow_mut().iter_mut().find(|c| !c.used && c.look == *look).map(|c| { c.used = true; c.view.clone() }))
+}
+unsafe fn keep_cell(look: CellLook, view: *mut AnyObject) {
+    if let Some(view) = unsafe { objc2::rc::Retained::retain(view) } { CELLS.with(|c| c.borrow_mut().push(KeptCell { look, view, used: true })); }
+}
+
+// 图库一次搭五十格也要一百多毫秒：先搭看得见的（`SIGHT`，滚动区里从哪到哪），别的空着，接着一帧搭两格。
+thread_local! {
+    static SIGHT: Cell<(f64, f64)> = const { Cell::new((0., f64::INFINITY)) };
+    static LATER: RefCell<std::collections::VecDeque<(CellLook, objc2::rc::Retained<AnyObject>)>> = const { RefCell::new(std::collections::VecDeque::new()) };
+}
+fn fill_later(window: &Window) {
+    if LATER.with(|l| l.borrow().is_empty()) { return; }
+    window.on_next_frame(|window, _| {
+        for _ in 0..2 {
+            let Some((look, cell)) = LATER.with(|l| l.borrow_mut().pop_front()) else { break };
+            let cell = objc2::rc::Retained::as_ptr(&cell).cast_mut();
+            unsafe { fill_cell(cell, &look); keep_cell(look, cell); }
+        }
+        fill_later(window);
+    });
+}
+
+unsafe fn fill_cell(cell: *mut AnyObject, look: &CellLook) {
+    unsafe {
+        let (card, (tw, th), on) = (&look.card, look.size, look.on);
+        let accent = super::glass::ui_color(look.primary);
+        let frame = rect(0., 0., tw, th);
+        let view = style_cards::preview(cell, frame, card, style_cards::Preview::Gallery);
+        // 照 Craft：选中的只是外面一圈主色描边，名字也换主色；没选的名字是浅一档的灰。
+        if on { ring(cell, frame, 12., accent, 1.5, 2.); }
+        let text = label(cell, rect(4., th + 6., tw - 8., 21.), &card.name, font(15., 0., ""), if on { accent } else { ui(c"secondaryLabelColor") }, 0);
+        let _: () = msg_send![text, setIsAccessibilityElement: false];
+        let button = tap(cell, rect(0., 0., tw, th + 28.), look.act.clone());
+        let _: () = msg_send![button, setAccessibilityLabel: ns_string(&card.name)];
+        // 长按出系统菜单（UIButton 有菜单、又不把它当主动作时，长按弹出），点一下照旧是选用。
+        if !card.menu.is_empty() { let _: () = msg_send![button, setMenu: ui_menu(&card.menu)]; menu_swallows_tap(button, Some(view)); }
+        let _: () = msg_send![button, setSelected: on];
     }
 }
 
@@ -1307,20 +1346,23 @@ unsafe fn build(content: *mut AnyObject, nodes: &[Node], w: f64, offset: CGPoint
                 }
                 Node::Cards { items, picked, act } => {
                     let (cols, tw, th) = style_grid(w);
-                    let accent = super::glass::ui_color(crate::theme::Theme::primary());
+                    let (primary, dark, (from, to)) = (crate::theme::Theme::primary(), crate::theme::dark(), SIGHT.with(|s| s.get()));
                     for (i, card) in items.iter().enumerate() {
-                        let frame = rect(pad + (tw + 12.) * (i % cols) as f64, y + (th + 33.) * (i / cols) as f64, tw, th);
-                        let view = style_cards::preview(content, frame, card, style_cards::Preview::Gallery);
-                        let on = *picked == Some(i);
-                        // 照 Craft：选中的只是外面一圈主色描边，名字也换主色；没选的名字是浅一档的灰。
-                        if on { ring(content, frame, 12., accent, 1.5, 2.); }
-                        let text = label(content, rect(frame.origin.x + 4., frame.origin.y + th + 6., tw - 8., 21.), &card.name, font(15., 0., ""), if on { accent } else { secondary }, 0);
-                        let _: () = msg_send![text, setIsAccessibilityElement: false];
-                        let button = tap(content, rect(frame.origin.x, frame.origin.y, tw, th + 28.), format!("{act}{i}"));
-                        let _: () = msg_send![button, setAccessibilityLabel: ns_string(&card.name)];
-                        // 长按出系统菜单（UIButton 有菜单、又不把它当主动作时，长按弹出），点一下照旧是选用。
-                        if !card.menu.is_empty() { let _: () = msg_send![button, setMenu: ui_menu(&card.menu)]; menu_swallows_tap(button, Some(view)); }
-                        let _: () = msg_send![button, setSelected: on];
+                        let at = rect(pad + (tw + 12.) * (i % cols) as f64, y + (th + 33.) * (i / cols) as f64, tw, th + 28.);
+                        let look = CellLook { card: card.clone(), size: (tw, th), on: *picked == Some(i), act: format!("{act}{i}"), primary, dark };
+                        if let Some(cell) = kept_cell(&look) {
+                            let _: () = msg_send![&*cell, setFrame: at];
+                            let _: () = msg_send![content, addSubview: &*cell];
+                            continue;
+                        }
+                        let cell = plain(content, at);
+                        let _: () = msg_send![cell, setUserInteractionEnabled: true];
+                        if at.origin.y + th + 33. < from || at.origin.y > to {
+                            if let Some(cell) = objc2::rc::Retained::retain(cell) { LATER.with(|l| l.borrow_mut().push_back((look, cell))); }
+                            continue;
+                        }
+                        fill_cell(cell, &look);
+                        keep_cell(look, cell);
                     }
                 }
                 Node::Strips { items, cols } => {

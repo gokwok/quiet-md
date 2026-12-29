@@ -158,6 +158,24 @@ pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
     }).map_err(io_error)
 }
 
+/// Order what was written to `file` before whatever comes next (the rename that
+/// puts it in place), so a crash leaves the old or the new contents.
+/// `File::sync_all` is `F_FULLFSYNC` on Apple: it empties the drive's whole cache
+/// and stalls the main thread for milliseconds on every save. A barrier keeps the
+/// order without that wait; at worst a power cut loses the last moments, whole.
+#[cfg(target_os = "ios")]
+pub fn sync(file: &std::fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" { fn fcntl(fd: std::ffi::c_int, cmd: std::ffi::c_int, ...) -> std::ffi::c_int; }
+    // <sys/fcntl.h>
+    const F_BARRIERFSYNC: std::ffi::c_int = 85;
+    // Not every file system has it (external drives).
+    if unsafe { fcntl(file.as_raw_fd(), F_BARRIERFSYNC) } != -1 { return Ok(()); }
+    file.sync_all()
+}
+#[cfg(not(target_os = "ios"))]
+pub fn sync(file: &std::fs::File) -> io::Result<()> { file.sync_all() }
+
 #[cfg(test)]
 pub(crate) fn testing<T>(coordinator: Arc<dyn Coordinator>, run: impl FnOnce() -> T) -> T {
     struct Reset(Option<Arc<dyn Coordinator>>);
