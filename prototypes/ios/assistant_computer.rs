@@ -8,7 +8,7 @@ use gpui::*;
 use crate::{app::Workspace, settings::{row_chevron, row_ink, tr}, theme::Theme, ui};
 use super::{Field, Secret, general, menu};
 
-const SERVICE: &str = "com.s1dashu.quietmd.computer";
+const SERVICE: &str = "com.gokwok.margin.computer";
 const URL: Secret = Secret { service: SERVICE, account: "url" };
 const KEY: Secret = Secret { service: SERVICE, account: "key" };
 

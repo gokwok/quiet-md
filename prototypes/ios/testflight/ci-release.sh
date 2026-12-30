@@ -49,7 +49,7 @@ security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.ke
 unset IOS_DISTRIBUTION_P12_PASSWORD
 rm -f "$work/identity.p12"
 
-bundle=com.s1dashu.quietmd.prototype
+bundle=com.gokwok.margin
 security cms -D -i "$work/app-store.mobileprovision" > "$work/profile.plist"
 python3 - "$work/profile.plist" "$TEAM_ID" "$bundle" <<'PY'
 import datetime
@@ -132,7 +132,7 @@ if (
     or entitlements.get("application-identifier") != f"{team}.{bundle}"
     or entitlements.get("get-task-allow", False)
     or entitlements.get("com.apple.developer.icloud-container-environment") != "Production"
-    or "iCloud.com.s1dashu.quietmd" not in entitlements.get("com.apple.developer.icloud-container-identifiers", [])
+    or "iCloud.com.gokwok.margin" not in entitlements.get("com.apple.developer.icloud-container-identifiers", [])
 ):
     sys.exit("Distribution IPA failed bundle, build number, team or iCloud validation.")
 PY

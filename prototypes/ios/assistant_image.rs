@@ -15,7 +15,7 @@ use crate::ios::{coveredit, general, glass, imagine, menu};
 use super::{Card, Field, Secret};
 
 pub const DEFAULT_MODEL: &str = "nai-diffusion-5-full";
-const SERVICE: &str = "com.s1dashu.quietmd.novelai";
+const SERVICE: &str = "com.gokwok.margin.novelai";
 /// 账户接口也搬到了这个域名，`api.novelai.net` 只回 400。
 const OFFICIAL: &str = "https://image.novelai.net";
 const PATH: &str = "/ai/generate-image";

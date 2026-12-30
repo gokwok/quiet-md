@@ -168,7 +168,7 @@ pub(super) const ITEM_NOT_FOUND: i32 = -25300;
 /// 钥匙串里的一项：服务名和账户名。
 #[derive(Clone, Copy)]
 pub(super) struct Secret<'a> { pub service: &'a str, pub account: &'a str }
-const ELEVENLABS: Secret = Secret { service: "com.s1dashu.quietmd.elevenlabs", account: "api-key" };
+const ELEVENLABS: Secret = Secret { service: "com.gokwok.margin.elevenlabs", account: "api-key" };
 
 unsafe fn key_query(item: Secret) -> *mut AnyObject {
     unsafe {

@@ -175,11 +175,11 @@ prototypes/ios/run-simulator.sh "$device"
 
 日常构建和冒烟测试共用同一台 iPhone 18 Pro。首次配置时，若设备列表中没有这个型号，可在 Xcode 中创建一台并命名为 `Quiet.md Smoke Diagnostic`。
 
-省略设备参数时，脚本只构建并签名 `target/ios/Quiet.md Prototype.app`。原型使用独立的 bundle ID，文档库在模拟器的沙盒里。测试时用 `SIMCTL_CHILD_QUIET_MD_HOME` 指定别的文档库；相对路径落在沙盒的临时目录。
+省略设备参数时，脚本只构建并签名 `target/ios/Margin.app`。原型使用独立的 bundle ID，文档库在模拟器的沙盒里。测试时用 `SIMCTL_CHILD_QUIET_MD_HOME` 指定别的文档库；相对路径落在沙盒的临时目录。
 
 ## 真机开发签名与安装
 
-先准备为 `com.s1dashu.quietmd.prototype` 创建的 iOS 开发描述文件：须是显式 App ID（通配符的开不了 iCloud）、包含测试设备、允许 [QuietMd.entitlements](QuietMd.entitlements) 请求的 iCloud 权限，并与本机钥匙串中的开发签名身份匹配。iPhone 要打开开发者模式（设置 › 隐私与安全性 › 开发者模式），并和这台 Mac 配对过。描述文件、签名私钥和设备标识由开发者本地管理，只通过参数和环境变量传给脚本，不写进仓库。
+先准备为 `com.gokwok.margin` 创建的 iOS 开发描述文件：须是显式 App ID（通配符的开不了 iCloud）、包含测试设备、允许 [QuietMd.entitlements](QuietMd.entitlements) 请求的 iCloud 权限，并与本机钥匙串中的开发签名身份匹配。iPhone 要打开开发者模式（设置 › 隐私与安全性 › 开发者模式），并和这台 Mac 配对过。描述文件、签名私钥和设备标识由开发者本地管理，只通过参数和环境变量传给脚本，不写进仓库。
 
 ```sh
 export QUIET_MD_IOS_PROFILE=/path/to/profile.mobileprovision
@@ -187,27 +187,27 @@ xcrun devicectl list devices
 prototypes/ios/run-device.sh "<设备 UDID 或名称>"
 ```
 
-脚本拼装源码，构建 release 版的 `aarch64-apple-ios` 程序，组成 `target/ios/device/Quiet.md Prototype.app`，用 `sign-device.py` 嵌入描述文件、签名并核对最终权限，再用 `devicectl` 安装和启动。设备也可以用 `QUIET_MD_IOS_DEVICE` 给；都不给时只构建并签名。`DEBUG=1` 构建 debug 包，`BUILD_NUMBER=<n>` 改包里的构建号，`CONSOLE=1` 启动后接上应用的输出。
+脚本拼装源码，构建 release 版的 `aarch64-apple-ios` 程序，组成 `target/ios/device/Margin.app`，用 `sign-device.py` 嵌入描述文件、签名并核对最终权限，再用 `devicectl` 安装和启动。设备也可以用 `QUIET_MD_IOS_DEVICE` 给；都不给时只构建并签名。`DEBUG=1` 构建 debug 包，`BUILD_NUMBER=<n>` 改包里的构建号，`CONSOLE=1` 启动后接上应用的输出。
 
 已有真机包时，也可以单独签名：
 
 ```sh
-python3 prototypes/ios/sign-device.py /path/to/profile.mobileprovision --app "/path/to/Quiet.md Prototype.app"
+python3 prototypes/ios/sign-device.py /path/to/profile.mobileprovision --app "/path/to/Margin.app"
 ```
 
 开发包和 TestFlight 包是同一个 bundle ID，装上开发包会替换 TestFlight 版（数据保留），要回去就在 TestFlight 里重新安装。开发包签的是 iCloud 的 Development 环境，TestFlight 是 Production，CloudKit 的数据两边不相通；测 iCloud 同步时几台设备要装同一种包。release 程序的 dSYM 在 `target/ios/aarch64-apple-ios/release/quiet_md_ios.dSYM`。
 
 ## 通过 TestFlight 发布到 iPhone
 
-本项目使用 App Store Connect 中已有的「留白 Quiet.md」（App ID `6836195254`、Bundle ID `com.s1dashu.quietmd.prototype`）。内部组「个人设备测试」已启用自动分发。其他团队首次部署时，须先在自己的账号中登记对应的标识、iCloud 容器和应用记录。
+本项目使用 App Store Connect 中 Bundle ID 为 `com.gokwok.margin` 的应用，iCloud 容器是 `iCloud.com.gokwok.margin`，内部组「个人设备测试」启用自动分发。换标识前的「留白 Quiet.md」（`com.s1dashu.quietmd.prototype`）是另一个应用，不再上传新构建。其他团队首次部署时，须先在自己的账号中登记对应的标识、iCloud 容器和应用记录。
 
-1. 在 [TestFlight 构建列表](https://appstoreconnect.apple.com/apps/6836195254/testflight)查看本版本已上传的最大构建号，选一个更大的整数。运行仓库检查和 iOS 模拟器冒烟测试。
+1. 在 [App Store Connect](https://appstoreconnect.apple.com/apps) 打开该应用的 TestFlight 页，查看本版本已上传的最大构建号，选一个更大的整数。运行仓库检查和 iOS 模拟器冒烟测试。
 2. 在已登录开发团队的 Mac 上使用正式版 Xcode、XcodeGen、rsvg-convert、Python Pillow 和 Rust 的 `aarch64-apple-ios` 目标归档。以下命令中的构建号按本次发布填写，开发描述文件名称按本机配置填写。
 
    ```sh
    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
    export BUILD_NUMBER="<新的构建号>"
-   TEAM_ID=B66GHCCV6S DEVELOPMENT_PROFILE="Quiet md iOS iCloud Development" \
+   TEAM_ID=B66GHCCV6S DEVELOPMENT_PROFILE="Margin iOS Development" \
      prototypes/ios/testflight/archive.sh
    archive="target/ios/testflight/Quiet-${BUILD_NUMBER}.xcarchive"
    prototypes/ios/testflight/upload.sh "$archive"
@@ -234,7 +234,7 @@ GitHub 要求手动触发的 workflow 在默认分支上注册。准备好后，
 
 ### 在 Xcode Cloud 中归档和分发
 
-在 `dev/ios` 打开 [Quiet.xcodeproj](testflight/Quiet.xcodeproj)，用共享的 `Quiet` scheme 创建 Xcode Cloud workflow。选现有的「留白 Quiet.md」和对应的 Apple Developer 团队，并授权 Xcode Cloud 读取 `gokwok/quiet-md`。选择 Apple Silicon、macOS 26 或更新版本及配套的正式版 Xcode。首次使用手动触发条件和 **Archive** 动作，先不添加 TestFlight 分发动作。
+在 `dev/ios` 打开 [Quiet.xcodeproj](testflight/Quiet.xcodeproj)，用共享的 `Quiet` scheme 创建 Xcode Cloud workflow。选 Bundle ID 为 `com.gokwok.margin` 的应用和对应的 Apple Developer 团队，并授权 Xcode Cloud 读取 `gokwok/quiet-md`。选择 Apple Silicon、macOS 26 或更新版本及配套的正式版 Xcode。首次使用手动触发条件和 **Archive** 动作，先不添加 TestFlight 分发动作。
 
 归档前，`ci_pre_xcodebuild.sh` 用仓库锁定的 Rust 工具链构建真机二进制和图标，使用 Xcode Cloud 分配的构建号。Xcode 自动管理签名。共享 scheme 的 Archive 后置动作在 Xcode 收尾时加入 Rust dSYM。`ci_post_xcodebuild.sh` 再检查归档签名、UUID 和调试行表，并记录结果。GitHub Actions 的分发证书和 API 私钥无需复制到 Xcode Cloud。
 

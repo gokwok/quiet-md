@@ -3,7 +3,7 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 device=${1:?传入专用的 iPhone 18 Pro 模拟器 UDID}
-bundle=com.s1dashu.quietmd.prototype
+bundle=com.gokwok.margin
 work=$(mktemp -d /tmp/quiet-md-ios-check.XXXXXX)
 
 "$here/run-simulator.sh"
@@ -21,7 +21,7 @@ if ! xcodebuild -project "$project" -scheme Smoke -destination "id=$device" \
     exit 1
 fi
 app="$work/DerivedData/Build/Products/Debug-iphonesimulator/Prototype.app"
-cp "$repo/target/ios/Quiet.md Prototype.app/quiet_md_ios" "$app/quiet_md_ios"
+cp "$repo/target/ios/Margin.app/quiet_md_ios" "$app/quiet_md_ios"
 codesign --force --sign - "$app"
 # Only configure the simulator explicitly selected for the smoke test.
 xcrun simctl spawn "$device" defaults write -g AppleKeyboards -array \

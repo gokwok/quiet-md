@@ -25,7 +25,7 @@
 +fn simulator_entitlements(out: &Path) {
 +    // Xcode 把模拟器的 entitlement 写进 Mach-O 段，钥匙串靠应用标识分开各个应用。
 +    const VAR: &str = "QUIET_MD_IOS_SIM_BUNDLE";
-+    let bundle = std::env::var(VAR).unwrap_or_else(|_| "com.s1dashu.quietmd.prototype".into());
++    let bundle = std::env::var(VAR).unwrap_or_else(|_| "com.gokwok.margin".into());
 +    assert!(bundle.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)), "invalid simulator bundle id");
 +    println!("cargo:rerun-if-env-changed={VAR}");
 +    let xml = out.join("sim-entitlements.plist");

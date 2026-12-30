@@ -14,7 +14,7 @@ targets:
     settings:
       base:
         INFOPLIST_FILE: Info.plist
-        PRODUCT_BUNDLE_IDENTIFIER: com.s1dashu.quietmd.prototype
+        PRODUCT_BUNDLE_IDENTIFIER: com.gokwok.margin
         EXECUTABLE_NAME: quiet_md_ios
   Smoke:
     type: bundle.ui-testing
@@ -25,7 +25,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: com.s1dashu.quietmd.prototype.smoke
+        PRODUCT_BUNDLE_IDENTIFIER: com.gokwok.margin.smoke
         TEST_TARGET_NAME: Prototype
 schemes:
   Smoke:

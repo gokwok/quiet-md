@@ -78,7 +78,7 @@ pub fn run() {
     // 启动时主线程多半在等 UIKit：字体、显卡、iCloud 和文档库都同时在后台准备。
     warm::early();
     files::restore_space_bookmarks();
-    // 应用自己的 iCloud 文件夹（iCloud 云盘里的「Quiet.md」）：iCloud 里的空间的路径靠它解析，要打开的空间在里面时先等到它。
+    // 应用自己的 iCloud 文件夹（iCloud 云盘里的「Margin」）：iCloud 里的空间的路径靠它解析，要打开的空间在里面时先等到它。
     let mut icloud = spaces::Icloud::find();
     if !fdl_core::spaces::current_without_icloud() { icloud.wait(); }
     // 要打开的空间，或者「创建第一个空间」（`space::prepare`）。冒烟测试用一篇固定的样例笔记，不放「开始指南」。

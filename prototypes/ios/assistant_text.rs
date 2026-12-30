@@ -55,7 +55,7 @@ const EFFORTS: [[&str; 8]; 2] = [
     ["text-effort-0-0", "text-effort-0-1", "text-effort-0-2", "text-effort-0-3", "text-effort-0-4", "text-effort-0-5", "text-effort-0-6", "text-effort-0-7"],
     ["text-effort-1-0", "text-effort-1-1", "text-effort-1-2", "text-effort-1-3", "text-effort-1-4", "text-effort-1-5", "text-effort-1-6", "text-effort-1-7"],
 ];
-const SERVICE: &str = "com.s1dashu.quietmd.text-model";
+const SERVICE: &str = "com.gokwok.margin.text-model";
 
 /// `Loading` 带着这一次请求的编号：同一家又取了一次时，先回来的旧结果不算。
 enum List { Loading(u64), Ready(Vec<Model>), Failed(String) }

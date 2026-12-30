@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>quiet_md_ios</string>
-    <key>CFBundleIdentifier</key><string>com.s1dashu.quietmd.prototype</string>
+    <key>CFBundleIdentifier</key><string>com.gokwok.margin</string>
     <key>CFBundleDisplayName</key><string>Margin</string>
-    <key>CFBundleName</key><string>Quiet.md Prototype</string>
+    <key>CFBundleName</key><string>Margin</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
@@ -29,7 +29,7 @@
         </dict>
     </dict>
     <!-- 生成配音切到后台也接着做（iOS 26 起的 BGContinuedProcessingTask）：标识是这个前缀加一个每次不同的后缀。 -->
-    <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>com.s1dashu.quietmd.prototype.voice.*</string></array>
+    <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>com.gokwok.margin.voice.*</string></array>
     <!-- 换页这类原生动画按 120Hz 出帧（ProMotion 的机型）。 -->
     <key>CADisableMinimumFrameDurationOnPhone</key><true/>
     <key>MinimumOSVersion</key><string>17.0</string>
@@ -48,13 +48,13 @@
         </dict>
     </dict>
     <key>LSSupportsOpeningDocumentsInPlace</key><true/>
-    <!-- 应用自己的 iCloud 文件夹在 iCloud 云盘和「文件」里显示成「Quiet.md」：「存放位置」为 iCloud 的空间放在这里。 -->
+    <!-- 应用自己的 iCloud 文件夹在 iCloud 云盘和「文件」里显示成「Margin」：「存放位置」为 iCloud 的空间放在这里。 -->
     <key>NSUbiquitousContainers</key>
     <dict>
-        <key>iCloud.com.s1dashu.quietmd</key>
+        <key>iCloud.com.gokwok.margin</key>
         <dict>
             <key>NSUbiquitousContainerIsDocumentScopePublic</key><true/>
-            <key>NSUbiquitousContainerName</key><string>Quiet.md</string>
+            <key>NSUbiquitousContainerName</key><string>Margin</string>
             <key>NSUbiquitousContainerSupportedFolderLevels</key><string>Any</string>
         </dict>
     </dict>

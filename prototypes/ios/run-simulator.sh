@@ -6,8 +6,8 @@ cd "$repo"
 target=aarch64-apple-ios-sim
 export CARGO_TARGET_DIR="$repo/target/ios"
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
-app="$CARGO_TARGET_DIR/Quiet.md Prototype.app"
-bundle=com.s1dashu.quietmd.prototype
+app="$CARGO_TARGET_DIR/Margin.app"
+bundle=com.gokwok.margin
 # RELEASE=1 构建 release 包：看真实的流畅度用（debug 没有优化，换页和滚动会发涩）。
 build=debug
 [ "${RELEASE:-}" != 1 ] || build=release

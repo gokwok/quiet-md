@@ -112,7 +112,7 @@
                 GENERATE_INFOPLIST_FILE = NO;
                 INFOPLIST_FILE = ../../../target/ios/xcode-cloud/Info.plist;
                 IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-                PRODUCT_BUNDLE_IDENTIFIER = com.s1dashu.quietmd.prototype;
+                PRODUCT_BUNDLE_IDENTIFIER = com.gokwok.margin;
                 PRODUCT_NAME = Quiet;
                 SDKROOT = iphoneos;
                 SKIP_INSTALL = NO;

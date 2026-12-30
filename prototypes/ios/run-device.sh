@@ -15,7 +15,7 @@ device=${1:-${QUIET_MD_IOS_DEVICE:-}}
 target=aarch64-apple-ios
 export CARGO_TARGET_DIR="$repo/target/ios"
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
-app="$CARGO_TARGET_DIR/device/Quiet.md Prototype.app"
+app="$CARGO_TARGET_DIR/device/Margin.app"
 bundle=$(plutil -extract CFBundleIdentifier raw "$here/Info.plist")
 build=release
 [ "${DEBUG:-}" != 1 ] || build=debug

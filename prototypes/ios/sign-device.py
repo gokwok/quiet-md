@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sign a built Quiet.md device app with an explicit iCloud development profile."""
+"""Sign a built Margin device app with an explicit iCloud development profile."""
 import argparse
 import datetime
 import fnmatch
@@ -14,7 +14,7 @@ import tempfile
 here = pathlib.Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("profile", type=pathlib.Path)
-parser.add_argument("--app", type=pathlib.Path, default=here.parents[1] / "target/ios/device/Quiet.md Prototype.app")
+parser.add_argument("--app", type=pathlib.Path, default=here.parents[1] / "target/ios/device/Margin.app")
 args = parser.parse_args()
 app = args.app.resolve()
 profile = args.profile.resolve()

@@ -34,7 +34,7 @@ jobs:
       - name: Build and package simulator app
         run: |
           RELEASE=1 prototypes/ios/run-simulator.sh
-          app="target/ios/Quiet.md Prototype.app"
+          app="target/ios/Margin.app"
           codesign --verify --strict "$app"
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/quiet-md-ios-simulator.zip"
 
@@ -62,11 +62,11 @@ jobs:
           print(phones[0])
           ')
           xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" "target/ios/Quiet.md Prototype.app"
-          bundle=com.s1dashu.quietmd.prototype
+          xcrun simctl install "$device" "target/ios/Margin.app"
+          bundle=com.gokwok.margin
           xcrun simctl launch "$device" "$bundle"
           sleep 5
           xcrun simctl spawn "$device" launchctl list | awk -v bundle="$bundle" '
             $1 ~ /^[0-9]+$/ && index($3, "UIKitApplication:" bundle "[") == 1 { running = 1 }
-            END { if (!running) print "Quiet.md did not stay running" > "/dev/stderr"; exit !running }
+            END { if (!running) print "Margin did not stay running" > "/dev/stderr"; exit !running }
           '
