@@ -48,6 +48,7 @@ mod neon;
 pub mod style;
 pub mod search;
 pub mod toast;
+mod upload;
 pub mod veil;
 pub mod stylepanel;
 pub mod format;

@@ -28,6 +28,38 @@ impl Access<'_> {
 pub enum DownloadState { #[default] Ready, Waiting, Downloading, Missing, Failed(String) }
 impl DownloadState { pub fn ready(&self) -> bool { matches!(self, Self::Ready) } }
 
+/// One file on its way up to iCloud, as the system reports it. `Full`: the
+/// account has no room left for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadState { Uploaded, Uploading, Waiting, Full, Failed }
+
+/// A folder's files together, with how many are still not in iCloud.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadProgress { Synced, Uploading(usize), Waiting(usize), Full(usize), Failed(usize) }
+
+impl UploadProgress {
+    /// `None` without any file iCloud keeps: nothing can be said then. A full
+    /// account comes first (it does not pass by itself); one failed file does
+    /// not hide that others are still going up.
+    pub fn of(states: impl IntoIterator<Item = UploadState>) -> Option<Self> {
+        use UploadState::*;
+        let (mut n, mut left, mut full, mut failed, mut moving) = (0, 0, false, false, false);
+        for s in states {
+            n += 1;
+            left += (s != Uploaded) as usize;
+            match s { Full => full = true, Failed => failed = true, Uploading => moving = true, Uploaded | Waiting => {} }
+        }
+        Some(match () {
+            _ if n == 0 => return None,
+            _ if left == 0 => Self::Synced,
+            _ if full => Self::Full(left),
+            _ if moving => Self::Uploading(left),
+            _ if failed => Self::Failed(left),
+            _ => Self::Waiting(left),
+        })
+    }
+}
+
 fn local_state(path: &Path) -> io::Result<DownloadState> {
     if path.try_exists()? { return Ok(DownloadState::Ready); }
     let placeholder = path.file_name().map(|n| path.with_file_name(format!(".{}.icloud", n.to_string_lossy())));
@@ -232,6 +264,20 @@ mod tests {
         });
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(root.with_extension("local-state")).unwrap();
+    }
+
+    #[test]
+    fn upload_progress_counts_what_is_left() {
+        use UploadState::*;
+        let of = |s: &[UploadState]| UploadProgress::of(s.iter().copied());
+        assert_eq!(of(&[]), None);
+        assert_eq!(of(&[Uploaded, Uploaded]), Some(UploadProgress::Synced));
+        assert_eq!(of(&[Uploaded, Waiting, Uploading]), Some(UploadProgress::Uploading(2)));
+        // Offline: nothing moves, nothing failed.
+        assert_eq!(of(&[Uploaded, Waiting]), Some(UploadProgress::Waiting(1)));
+        assert_eq!(of(&[Failed, Uploading, Waiting]), Some(UploadProgress::Uploading(3)));
+        assert_eq!(of(&[Failed, Waiting, Uploaded]), Some(UploadProgress::Failed(2)));
+        assert_eq!(of(&[Uploading, Full, Failed]), Some(UploadProgress::Full(3)));
     }
 
     #[test]

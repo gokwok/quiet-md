@@ -53,7 +53,7 @@ impl Drop for Current { fn drop(&mut self) { CURRENT.with(|c| c.set(self.0)); } 
 struct Owned(*mut Object);
 impl Drop for Owned { fn drop(&mut self) { unsafe { let _: () = send![self.0, release]; } } }
 
-fn url(path: &Path) -> io::Result<*mut Object> {
+pub(crate) fn url(path: &Path) -> io::Result<*mut Object> {
     let bytes = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
     unsafe {
         let value: *mut Object = send![class!(NSURL), fileURLWithFileSystemRepresentation: bytes.as_ptr(), isDirectory: false, relativeToURL: std::ptr::null_mut::<Object>()];
@@ -268,7 +268,7 @@ unsafe extern "C" {
     static NSMetadataItemPathKey: *mut Object;
 }
 
-fn resource(url: *mut Object, key: *mut Object) -> io::Result<*mut Object> {
+pub(crate) fn resource(url: *mut Object, key: *mut Object) -> io::Result<*mut Object> {
     unsafe {
         let mut value: *mut Object = std::ptr::null_mut();
         let mut failure: *mut Object = std::ptr::null_mut();
@@ -276,7 +276,7 @@ fn resource(url: *mut Object, key: *mut Object) -> io::Result<*mut Object> {
         if !ok && !failure.is_null() { Err(error(failure)) } else { Ok(value) }
     }
 }
-fn truth(value: *mut Object) -> bool { !value.is_null() && unsafe { send![value, boolValue] } }
+pub(crate) fn truth(value: *mut Object) -> bool { !value.is_null() && unsafe { send![value, boolValue] } }
 fn nsstring(text: &str) -> io::Result<*mut Object> {
     let text = CString::new(text).map_err(io::Error::other)?;
     Ok(unsafe { send![class!(NSString), stringWithUTF8String: text.as_ptr()] })

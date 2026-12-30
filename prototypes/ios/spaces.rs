@@ -326,20 +326,24 @@ impl Icloud {
     }
 }
 
+/// 登录了 iCloud 并且开着 iCloud 云盘。
+pub(super) fn signed_in() -> bool {
+    unsafe {
+        AnyClass::get(c"NSFileManager").is_some_and(|cls| {
+            let fm: *mut AnyObject = msg_send![cls, defaultManager];
+            let token: *mut AnyObject = msg_send![fm, ubiquityIdentityToken];
+            !token.is_null()
+        })
+    }
+}
+
 /// 启动时找到 iCloud 容器并告诉 core：先看 `ubiquityIdentityToken`（Apple 官方声明可安全在主线程调用，O(1)），
 /// 有本机缓存就先用，真实路径在后台线程刷新。没有缓存、空间列表里又有 iCloud 的空间时只能等一次：
 /// 不等的话那个空间会当成不在，打开的就是别的空间或「创建第一个空间」。
 ///
 /// 就这样在冷启动时也要几十毫秒（第一次用 `NSUserDefaults`、问 iCloud 都是跨进程），所以整个放在后台线程（`Icloud`）。
 fn resolve_icloud() -> Option<std::path::PathBuf> {
-    let signed_in = unsafe {
-        AnyClass::get(c"NSFileManager").is_some_and(|cls| {
-            let fm: *mut AnyObject = msg_send![cls, defaultManager];
-            let token: *mut AnyObject = msg_send![fm, ubiquityIdentityToken];
-            !token.is_null()
-        })
-    };
-    if !signed_in {
+    if !signed_in() {
         store_icloud_container(None);
         fdl_core::spaces::set_icloud_root(None);
         return None;
@@ -389,6 +393,8 @@ fn system_move(from: &std::path::Path, to: &std::path::Path, ubiquitous: bool) -
 
 thread_local! { static MOVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
+pub(super) fn moving() -> bool { MOVING.with(|m| m.get()) }
+
 /// 把空间搬到另一个存放位置：先存好打开的文档，在后台让系统搬，搬完重新打开这个空间（它若正打开着）。
 fn move_space(w: &mut Workspace, id: String, to: Location, cx: &mut Context<Workspace>) {
     if MOVING.with(|m| m.get()) { return; }
@@ -422,6 +428,7 @@ fn move_space(w: &mut Workspace, id: String, to: Location, cx: &mut Context<Work
 pub fn space_page(w: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let Some(s) = space::current(w).cloned() else { return div().into_any_element() };
     let (pick, del, label) = (s.id.clone(), s.id.clone(), name(&s));
+    super::upload::follow(cx);
     // 和别的子页同一套卡片（`general::card`）：名称、存放位置、恢复默认图标在一张卡片里，删除单独在「危险区」。
     let mut rows = vec![
         div().w_full().px(px(18.)).py(px(12.)).flex().flex_col().gap(px(2.))
@@ -500,14 +507,14 @@ fn move_blocked(s: &fdl_core::spaces::Space, to: Location) -> Option<&'static st
 }
 
 /// 「存放位置」（照 Craft 的选项行）：点一下就地选本机或 iCloud，选了另一边就把空间移过去。两边都在应用自己的文件夹里。
-/// 移不了时不出菜单，下面一行说为什么；移动中值写「正在移动…」。
+/// 移不了时不出菜单，下面一行说为什么；移动中值写「正在移动…」，在 iCloud 里时后面接上传到哪了（`upload.rs`）。
 fn storage(s: &fdl_core::spaces::Space) -> Vec<AnyElement> {
     let here = s.location;
     let to = if here == Location::ICloud { Location::Local } else { Location::ICloud };
     let label = |l: Location| match l { Location::ICloud => "iCloud", Location::Local => tr("本机", "On this device") };
     let blocked = move_blocked(s, to);
     let moving = MOVING.with(|m| m.get());
-    let value = if moving { tr("正在移动…", "Moving…") } else { label(here) };
+    let value: SharedString = if moving { tr("正在移动…", "Moving…").into() } else if here == Location::ICloud { super::upload::label(&s.root) } else { label(here).into() };
     let mut rows = vec![];
     if blocked.is_some() || moving {
         rows.push(div().w_full().px(px(18.)).py(px(12.)).flex().flex_col().gap(px(2.))
